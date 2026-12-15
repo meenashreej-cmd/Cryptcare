@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from app.core.rbac import CurrentUser, get_current_user, require_role
 from app.db.session import get_db
 from app.models.user import RoleEnum
+from app.data.drug_knowledge_base import DRUG_INTERACTIONS
 from app.schemas.pharmacy import DispenseRequest, DispenseResponse, QRVerifyRequest, QRVerifyResponse
 from app.services.pharmacy_service import dispense_prescription, verify_prescription_qr
 
@@ -42,3 +43,12 @@ def dispense(
     """
     client_ip = request.client.host if request.client else "unknown"
     return dispense_prescription(db, current_user, prescription_id, payload.qr_payload, ip_address=client_ip)
+
+
+@router.get("/interaction-rules")
+def interaction_rules(
+    current_user: CurrentUser = Depends(require_role(RoleEnum.PHARMACIST.value)),
+):
+    """Limited teaching dataset. No patient information is needed."""
+    return [{"a": rule["a"], "b": rule["b"], "severity": rule["severity"]}
+            for rule in DRUG_INTERACTIONS]

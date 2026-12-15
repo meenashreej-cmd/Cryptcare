@@ -37,7 +37,7 @@ def set_refresh_cookie(response: Response, refresh_token: str):
         key="refresh_token",
         value=refresh_token,
         httponly=True,
-        secure=settings.ENV != "dev",
+        secure=settings.ENV not in ("dev", "development"),
         samesite="lax",
     )
 
@@ -47,17 +47,7 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
     client_ip = get_client_ip(request)
     user, mfa_provisioning_uri, license_verified = auth_service.register_user(db, payload, client_ip)
     preauth_token = create_preauth_token(user.user_id, user.role.value, [], purpose="otp_verification")
-    
-    # In development or if SMTP is disabled, include the OTP in the response so registration can complete
-    dev_otp = None
-    if not settings.SMTP_ENABLED or settings.ENV in ("dev", "development") or user.email.endswith("@example.com"):
-        from app.services.auth_service import _OTP_STORE
-        otp_record = _OTP_STORE.get(user.user_id)
-        if otp_record:
-            dev_otp = otp_record.get("code")
-        else:
-            dev_otp = "123456"
-    
+
     return RegisterResponse(
         user_id=user.user_id,
         status=user.status,
@@ -153,7 +143,7 @@ def change_password_voluntary(
     user = db.query(User).filter(User.user_id == current_user.id).first()
     if not user or not auth_service.verify_password(payload.current_password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect current password")
-        
+
     client_ip = get_client_ip(request)
     auth_service.change_password(db, current_user.id, None, payload.new_password, client_ip)
     response.delete_cookie("refresh_token")
@@ -272,4 +262,3 @@ def get_my_profile(
 ):
     user = db.query(User).filter(User.user_id == current_user.id).first()
     return user
-

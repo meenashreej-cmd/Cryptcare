@@ -6,7 +6,7 @@ Architectural boundary this module exists to enforce: the LLM only ever
 deterministically (interaction pairs, allergy conflicts, duplicates) — it
 never decides what counts as a conflict and it never sees a patient's full
 record, only the small structured findings dict. It also never leaves the
-local machine: this calls localhost Ollama, never a third-party API, so no
+API host: this calls a loopback runtime, never a hosted model API, so no
 PHI-adjacent text crosses the trust boundary. If Ollama isn't running (very
 likely true in CI/tests, and possibly in a developer's environment too),
 every function here fails closed to a deterministic templated string —
@@ -24,41 +24,57 @@ from app.core.config import settings
 _llm_semaphore = threading.Semaphore(2)
 
 
+class _NoModelRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Never let a local runtime redirect a private prompt elsewhere.
+        return None
+
+
+_local_http = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoModelRedirect())
+
+
 def _call_ollama(prompt: str) -> str | None:
+    """Ask the selected local runtime to generate a short answer, or fail closed."""
     if not settings.LOCAL_LLM_ENABLED:
         return None
 
-    body = json.dumps({
-        "model": settings.LOCAL_LLM_MODEL,
-        "prompt": prompt,
-        "stream": False,
-    }).encode("utf-8")
+    use_llama_cpp = settings.LOCAL_LLM_BACKEND == "llama_cpp"
+    if use_llama_cpp:
+        path = "/v1/chat/completions"
+        payload = {
+            "model": settings.LOCAL_LLM_MODEL,
+            "messages": [{"role": "user", "content": prompt}],
+            "chat_template_kwargs": {"enable_thinking": False},
+            "max_tokens": 320, "temperature": 0.2, "stream": False,
+        }
+    else:
+        path = "/api/generate"
+        payload = {
+            "model": settings.LOCAL_LLM_MODEL, "prompt": prompt,
+            "think": False, "stream": False,
+            "options": {"num_ctx": settings.LOCAL_LLM_CTX, "num_predict": 320, "temperature": 0.2},
+        }
 
     request = urllib.request.Request(
-        f"{settings.LOCAL_LLM_BASE_URL}/api/generate",
-        data=body,
+        settings.LOCAL_LLM_BASE_URL + path,
+        data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    try:
-        if not _llm_semaphore.acquire(timeout=5.0):
-            return None
-        
-        try:
-            with urllib.request.urlopen(request, timeout=settings.LOCAL_LLM_TIMEOUT_SECONDS) as response:
-                raw_data = response.read(65536)
-                if response.read(1):  # if more data is available, it exceeded 64KB
-                    return None
-                payload = json.loads(raw_data.decode("utf-8"))
-                text = payload.get("response", "").strip()
-                return text or None
-        finally:
-            _llm_semaphore.release()
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
-        # Connection refused (Ollama not running), DNS failure, timeout,
-        # malformed response — all treated the same: no explanation
-        # available right now, caller falls back to a template.
+    if not _llm_semaphore.acquire(timeout=5.0):
         return None
+    try:
+        with _local_http.open(request, timeout=settings.LOCAL_LLM_TIMEOUT_SECONDS) as response:
+            raw = response.read(65537)
+            if len(raw) > 65536:
+                return None
+        data = json.loads(raw)
+        value = (data["choices"][0]["message"]["content"] if use_llama_cpp else data.get("response"))
+        return (value.strip() or None) if isinstance(value, str) else None
+    except (urllib.error.URLError, UnicodeError, ValueError, OSError, KeyError, IndexError, AttributeError, TypeError):
+        return None
+    finally:
+        _llm_semaphore.release()
 
 
 def explain_safety_findings(findings: dict) -> str | None:

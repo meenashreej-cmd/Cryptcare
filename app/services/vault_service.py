@@ -93,14 +93,14 @@ def create_prescription(db: Session, current_user: CurrentUser, payload: Prescri
         resource_id=prescription.prescription_id,
     )
     db.commit()
-    
+
     for item in payload.items:
         fraud_service.detect_doctor_shopping(db, payload.patient_id, item.medicine_name)
-        
+
     return prescription, safety
 
 
-def generate_prescription_qr(db: Session, current_user: CurrentUser, prescription_id: str) -> bytes:
+def generate_prescription_qr(db: Session, current_user: CurrentUser, prescription_id: str, *, as_text: bool = False) -> bytes | str:
     """Returns a PNG QR code encoding a reference + signature for this prescription
     (never the prescription's actual content — see app/core/qr.py). Access-gated
     the same as reading the prescription itself."""
@@ -117,7 +117,7 @@ def generate_prescription_qr(db: Session, current_user: CurrentUser, prescriptio
     db.commit()
 
     payload = build_prescription_qr_payload(prescription.prescription_id, prescription.digital_signature)
-    return generate_qr_png(payload)
+    return payload if as_text else generate_qr_png(payload)
 
 
 def get_prescriptions(db: Session, current_user: CurrentUser, patient_id: str) -> list[Prescription]:
@@ -148,7 +148,7 @@ def get_prescriptions(db: Session, current_user: CurrentUser, patient_id: str) -
     for row in rows:
         # Access relationship before expunging to load items
         _ = row.items
-        
+
         items_as_dicts = [
             {
                 "medicine_name": i.medicine_name,
@@ -158,17 +158,17 @@ def get_prescriptions(db: Session, current_user: CurrentUser, patient_id: str) -
             }
             for i in row.items
         ]
-        
+
         diagnosis_aad = f"cryptcare:v2|prescriptions|{row.prescription_id}|diagnosis_encrypted|{row.patient_id}"
         notes_aad = f"cryptcare:v2|prescriptions|{row.prescription_id}|notes_encrypted|{row.patient_id}"
-        
+
         db.expunge(row)
         row.diagnosis_encrypted = decrypt(row.diagnosis_encrypted, diagnosis_aad) if row.diagnosis_encrypted else ""
         row.notes_encrypted = decrypt(row.notes_encrypted, notes_aad) if row.notes_encrypted else ""
-        
+
         canonical = canonical_prescription_content(row.diagnosis_encrypted, row.notes_encrypted, items_as_dicts, doctor_id=row.doctor_id)
         is_valid = verify_prescription_signature(row.doctor_id, canonical, row.digital_signature)
-        
+
         if not is_valid:
             _write_access_log(db, current_user.id, "PRESCRIPTION", row.prescription_id, AccessActionEnum.DENIED, patient_id=row.patient_id)
             db.commit()
@@ -177,7 +177,7 @@ def get_prescriptions(db: Session, current_user: CurrentUser, patient_id: str) -
                 status.HTTP_403_FORBIDDEN,
                 detail=f"Signature verification failed for prescription {row.prescription_id} — data may be tampered."
             )
-            
+
         valid_rows.append(row)
 
     return valid_rows

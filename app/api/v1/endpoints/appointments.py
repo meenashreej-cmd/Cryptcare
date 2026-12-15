@@ -23,6 +23,15 @@ from app.services import appointment_service
 router = APIRouter(prefix="/appointments", tags=["Appointments"])
 
 
+@router.get("/doctors")
+def available_doctors(db: Session = Depends(get_db), current_user: CurrentUser = Depends(get_current_user)):
+    from app.models.user import User, RoleEnum, UserStatusEnum
+    if current_user.role != "PATIENT":
+        raise HTTPException(403, "Patient access required")
+    doctors = db.query(User).filter_by(role=RoleEnum.DOCTOR, status=UserStatusEnum.ACTIVE)
+    return [{"id": d.user_id, "name": d.full_name} for d in doctors.order_by(User.full_name)]
+
+
 @router.post("", response_model=AppointmentResponse, status_code=201)
 @router.post("/", response_model=AppointmentResponse, status_code=201)
 def create_appointment(
@@ -31,6 +40,9 @@ def create_appointment(
     current_user: CurrentUser = Depends(get_current_user)
 ):
     """Create a new appointment"""
+    if not ((current_user.role == "PATIENT" and current_user.id == request.patient_id)
+            or (current_user.role == "DOCTOR" and current_user.id == request.doctor_id)):
+        raise HTTPException(403, "Only appointment participants can book")
     appointment = appointment_service.create_appointment(db, request, current_user.id)
     return appointment_service.to_appointment_response(appointment)
 
@@ -48,8 +60,8 @@ def list_appointments(
 ):
     """List appointments for the current user"""
     appointments = appointment_service.get_appointments_for_user(
-        db, 
-        current_user.id, 
+        db,
+        current_user.id,
         current_user.role,
         status_filter=status_filter,
         from_date=from_date,
@@ -57,12 +69,12 @@ def list_appointments(
         limit=limit,
         offset=offset
     )
-    
+
     appointment_responses = [
-        appointment_service.to_appointment_response(apt) 
+        appointment_service.to_appointment_response(apt)
         for apt in appointments
     ]
-    
+
     return AppointmentListResponse(
         appointments=appointment_responses,
         total=len(appointment_responses)
@@ -79,12 +91,12 @@ def get_upcoming_appointments(
     appointments = appointment_service.get_upcoming_appointments(
         db, current_user.id, current_user.role, days_ahead
     )
-    
+
     appointment_responses = [
-        appointment_service.to_appointment_response(apt) 
+        appointment_service.to_appointment_response(apt)
         for apt in appointments
     ]
-    
+
     return AppointmentListResponse(
         appointments=appointment_responses,
         total=len(appointment_responses)
@@ -110,13 +122,13 @@ def get_appointment(
     appointment = appointment_service.get_appointment_by_id(
         db, appointment_id, current_user.id, current_user.role
     )
-    
+
     if not appointment:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Appointment not found"
         )
-    
+
     return appointment_service.to_appointment_response(appointment)
 
 

@@ -41,3 +41,11 @@ class VitalSign(Base):
 
 
 
+
+
+class Administration(Base):
+    __tablename__ = "medication_administrations"
+    item_id: Mapped[str] = mapped_column(ForeignKey("prescription_items.item_id"), primary_key=True)
+    given_at: Mapped[datetime] = mapped_column(DateTime, primary_key=True)
+    nurse_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

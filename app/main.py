@@ -32,7 +32,6 @@ if settings.ENV not in ("dev", "development") and "*" in allowed_origins:
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
     allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"],
@@ -135,9 +134,9 @@ def on_startup():
         return False
 
     missing_auth = []
-    from fastapi.routing import APIRoute
-    for route in app.routes:
-        if not isinstance(route, APIRoute):
+    from fastapi.routing import APIRoute, iter_route_contexts
+    for route in iter_route_contexts(app.routes):
+        if not isinstance(route.original_route, APIRoute):
             continue
         path = route.path
         if path in PUBLIC_ALLOWLIST or path in REFRESH_COOKIE_AUTHENTICATED:
@@ -155,4 +154,3 @@ def on_startup():
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
-

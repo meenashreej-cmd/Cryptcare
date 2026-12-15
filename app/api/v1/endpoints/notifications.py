@@ -33,6 +33,15 @@ def list_notifications(
     return NotificationListResponse(notifications=rows)
 
 
+@router.put("/mark-all-read", response_model=UnreadCountResponse)
+def mark_all_read(
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    notification_service.mark_all_read(db, current_user)
+    return UnreadCountResponse(unread_count=notification_service.get_unread_count(db, current_user))
+
+
 @router.put("/{notification_id}/read", response_model=NotificationResponse)
 def mark_read(
     notification_id: str,

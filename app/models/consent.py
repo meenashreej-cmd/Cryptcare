@@ -36,6 +36,7 @@ class GranteeTypeEnum(str, enum.Enum):
 
 
 class ResourceTypeEnum(str, enum.Enum):
+    ADMINISTRATIONS = "medication_administrations"
     PRESCRIPTIONS = "prescriptions"
     ALLERGIES = "allergies"
     VACCINATIONS = "vaccinations"

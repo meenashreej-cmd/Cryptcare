@@ -30,7 +30,7 @@ def list_claims(
     current_user: CurrentUser = Depends(require_role("PATIENT", "INSURER")),
 ):
     """
-    List claims. 
+    List claims.
     PATIENTs see their own claims.
     INSURERs see only claims submitted to their specific insurer profile.
     Returns metadata only, no PHI.
@@ -51,3 +51,11 @@ def update_claim_status(
     Generates a NotificationTypeEnum.INSURANCE_UPDATE for the patient.
     """
     return insurance_service.update_claim_status(db, current_user, claim_id, payload.status)
+
+
+@router.get("/providers")
+def providers(db: Session = Depends(get_db), current_user: CurrentUser = Depends(require_role("PATIENT"))):
+    from app.models.user import User, InsurerProfile
+    rows = db.query(InsurerProfile).join(User).filter(User.role=="INSURER", User.status=="ACTIVE",
+                                                      InsurerProfile.verified.is_(True)).all()
+    return [dict(id=r.insurer_id, name=r.company_name or "Demo insurer") for r in rows]

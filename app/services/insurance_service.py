@@ -48,7 +48,15 @@ def create_claim(db: Session, current_user: CurrentUser, payload: ClaimCreateReq
 
     patient_id = _get_patient_id(db, current_user.id)
 
-    insurer = db.query(InsurerProfile).filter(InsurerProfile.insurer_id == payload.insurer_id).first()
+    from app.models.user import User
+    from app.models.vault import Prescription, LabReport
+    insurer = db.query(InsurerProfile).join(User).filter(
+        InsurerProfile.insurer_id == payload.insurer_id, User.status == "ACTIVE",
+        User.role == "INSURER", InsurerProfile.verified.is_(True)).first()
+    model = {"prescriptions": Prescription, "lab_reports": LabReport}.get(payload.resource_type)
+    record = db.get(model, payload.resource_id) if model else None
+    if not record or record.patient_id != patient_id:
+        raise HTTPException(404, "Claim record unavailable")
     if not insurer:
         raise HTTPException(status_code=404, detail="Insurer not found.")
 
@@ -125,7 +133,12 @@ def update_claim_status(
             detail=f"Cannot transition from {claim.status} to {new_status}. Claim is immutable after decision.",
         )
 
-    claim.status = new_status
+    if new_status not in (ClaimStatusEnum.APPROVED, ClaimStatusEnum.REJECTED):
+        raise HTTPException(422, "Choose approve or reject")
+    changed = db.query(InsuranceClaim).filter_by(claim_id=claim_id, insurer_id=insurer_id,
+        status=ClaimStatusEnum.PENDING).update({"status":new_status})
+    if not changed:
+        raise HTTPException(409, "Claim already decided")
 
     patient_user_id = (
         db.query(PatientProfile)

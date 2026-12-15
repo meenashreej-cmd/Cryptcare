@@ -9,17 +9,19 @@ Route-level role guards (Phase 2 Step 4 — deny-by-default):
   - GET  /reports/{id}          → DOCTOR, NURSE, PATIENT, LAB
 """
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, Depends, Form, Query, UploadFile
 from sqlalchemy.orm import Session
 
 from app.core.rbac import CurrentUser, require_role
 from app.core.file_security import validate_uploaded_file
 from app.db.session import get_db
-from app.models.vault import DocumentTypeEnum
-from app.models.lab import LabRequestStatusEnum
-from app.schemas.lab import LabReportResponse, LabTestRequestCreate, LabTestRequestResponse, LabQueueItemResponse
+from app.models.vault import DocumentTypeEnum, LabReport
+from app.models.lab import LabRequestStatusEnum, LabTestRequest
+from app.models.user import PatientProfile
+from app.schemas.lab import LabReportListItem, LabReportResponse, LabTestRequestCreate, LabTestRequestResponse, LabQueueItemResponse
 from app.services import lab_service
 
+from fastapi import HTTPException
 router = APIRouter(prefix="/lab", tags=["Phase 3 — Laboratory"])
 
 
@@ -40,6 +42,11 @@ def create_request(
     db: Session = Depends(get_db),
     current_user: CurrentUser = Depends(require_role("DOCTOR", "PATIENT")),
 ):
+    if current_user.role == "PATIENT" and payload.patient_id == current_user.id:
+        profile = db.query(PatientProfile).filter_by(user_id=current_user.id).one_or_none()
+        if not profile:
+            raise HTTPException(404, "Patient profile unavailable")
+        payload = payload.model_copy(update={"patient_id": profile.patient_id})
     return lab_service.create_lab_test_request(db, current_user, payload)
 
 
@@ -72,6 +79,26 @@ async def upload_report(
         uploaded_by=report.uploaded_by,
         uploaded_at=report.uploaded_at,
     )
+
+
+@router.get("/reports", response_model=list[LabReportListItem])
+def list_own_reports(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(require_role("PATIENT")),
+):
+    """Return only the signed-in patient's report metadata, not report contents."""
+    rows = (
+        db.query(LabReport.report_id, LabTestRequest.test_name,
+                 LabReport.document_type, LabReport.uploaded_at)
+        .join(PatientProfile, PatientProfile.patient_id == LabReport.patient_id)
+        .join(LabTestRequest, LabTestRequest.request_id == LabReport.lab_test_request_id)
+        .filter(PatientProfile.user_id == current_user.id)
+        .order_by(LabReport.uploaded_at.desc(), LabReport.report_id)
+        .offset(skip).limit(limit).all()
+    )
+    return [LabReportListItem.model_validate(row, from_attributes=True) for row in rows]
 
 
 @router.get("/reports/{report_id}", response_model=LabReportResponse)

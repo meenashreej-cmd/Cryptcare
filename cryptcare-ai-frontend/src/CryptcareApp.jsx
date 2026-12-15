@@ -1,3 +1,4 @@
+import { tamilTopics, tamilReference, runRotationExercise } from "./demoTools.js";
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import api, {
   authService, vaultService, consentService, nursingService,
@@ -138,6 +139,7 @@ const NAV = {
     { id: "appointments", label: "My Appointments", icon: CalendarClock },
     { id: "prescriptions", label: "Prescription History", icon: FileText },
     { id: "allergies", label: "Allergy Records", icon: AlertTriangle },
+    { id: "medications", label: "Medication History", icon: Pill },
     { id: "vaccinations", label: "Vaccinations", icon: ShieldCheck },
     { id: "labs", label: "Laboratory Reports", icon: FlaskConical },
     { id: "emergency", label: "Emergency Information", icon: Siren },
@@ -212,19 +214,22 @@ const LEDGER_EVENTS = [
 
 /* Simple data-fetching hook — prevents boilerplate in every view */
 function useApi(fetchFn, deps = []) {
+  const [revision, setRevision] = useState(0);
+  const mutate = useCallback(() => setRevision(value => value + 1), []);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setError(null);
     fetchFn()
       .then(d => { if (active) { setData(d); setLoading(false); } })
       .catch(e => { if (active) { setError(e); setLoading(false); } });
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
-  return { data, loading, error };
+  }, [...deps, revision]);
+  return { data, loading, error, mutate };
 }
 
 const Empty = ({ msg = "No records found." }) => (
@@ -313,7 +318,7 @@ const fraudAlertsData = [
 
 const Modal = ({ title, icon: Icon, onClose, children, wide }) => (
   <div className="mv-modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-    <div className="mv-glass rounded-2xl p-6" style={{ width: wide ? 560 : 420, background: "var(--panel-solid)" }}>
+    <div className="mv-glass rounded-2xl p-6" style={{ width: wide ? 560 : 420, maxWidth: "95vw", maxHeight: "90vh", overflowY: "auto", background: "var(--panel-solid)" }}>
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-2.5">
           {Icon && <Icon size={18} style={{ color: "var(--teal-deep)" }} />}
@@ -362,200 +367,29 @@ function tagToTone(tag) {
 }
 
 const TrustLedger = () => {
-  const [ledger, setLedger] = useState({
-    entries: [],
-    chain_tip_hash: null,
-    total_entries: 0,
-    is_tamper_free: true,
-  });
-  const [loading, setLoading] = useState(false);
-  const [selectedEntry, setSelectedEntry] = useState(null);
-  const [isPaused, setIsPaused] = useState(false);
-
-  const fetchLedger = useCallback(async () => {
-    try {
-      setLoading(true);
-      const res = await auditService.getTrustLedger(25);
-      if (res && res.entries && res.entries.length > 0) {
-        setLedger(res);
-      }
-    } catch (err) {
-      // Soft fallback if unauthenticated or network drop
-      console.warn("Live Trust Ledger refresh notice:", err?.message || err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchLedger();
-    const interval = setInterval(fetchLedger, 6000);
-    return () => clearInterval(interval);
-  }, [fetchLedger]);
-
-  // Display entries: use API entries if present, else fallback
-  const displayEntries = useMemo(() => {
-    if (ledger.entries && ledger.entries.length > 0) {
-      return ledger.entries;
-    }
-    return LEDGER_EVENTS.map((text, idx) => {
-      const parts = text.split(" · ");
-      const tag = parts[0] || "HASH-CHAIN";
-      const event = parts[1] || text;
-      return {
-        id: `sys-${idx}`,
-        tag,
-        event,
-        hash: `000${idx}a9f4`,
-        timestamp: new Date().toISOString(),
-        formatted_text: text,
-      };
-    });
-  }, [ledger.entries]);
-
-  // Double entries to create a smooth, seamless infinite loop
-  const loopEntries = useMemo(() => {
-    return [...displayEntries, ...displayEntries];
-  }, [displayEntries]);
-
-  return (
-    <>
-      <Card className="overflow-hidden h-full flex flex-col">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <Fingerprint size={16} style={{ color: "var(--teal-deep)" }} />
-            <span className="text-sm font-semibold">Live Trust Ledger</span>
-            {ledger.chain_tip_hash && (
-              <span className="mv-chip teal text-[9px] px-1.5 py-0.5 font-mono hidden sm:inline-flex" title="Latest block tip hash">
-                TIP #{ledger.chain_tip_hash.slice(0, 8)}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={fetchLedger}
-              title="Poll latest cryptographic block"
-              className="p-1 rounded-md hover:bg-[var(--panel)] text-[var(--text-dim)] hover:text-[var(--text)] transition-colors mv-focusable"
-            >
-              <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
-            </button>
-            <span
-              className="mv-dot mv-pulse"
-              style={{ background: "var(--green)", color: "var(--green)" }}
-              title="Live streaming from tamper-evident audit chain"
-            />
-          </div>
-        </div>
-
-        <div
-          className="relative flex-1 overflow-hidden"
-          style={{ maxHeight: 210 }}
-          onMouseEnter={() => setIsPaused(true)}
-          onMouseLeave={() => setIsPaused(false)}
-        >
-          <div className={`mv-marquee-track ${isPaused ? "is-paused" : ""}`}>
-            {loopEntries.map((e, i) => (
-              <div
-                key={`${e.id || i}-${i}`}
-                onClick={() => setSelectedEntry(e)}
-                className="mv-track py-1 px-1.5 border-b flex items-center justify-between gap-2 cursor-pointer transition-colors hover:bg-[var(--panel)] rounded-md group"
-                style={{ borderColor: "var(--border)" }}
-                title="Click to inspect cryptographic chain proof"
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className={`mv-chip ${tagToTone(e.tag)} text-[9px] px-1.5 py-0.5 leading-none shrink-0 font-mono`}>
-                    {e.tag}
-                  </span>
-                  <span className="truncate group-hover:text-[var(--text)] transition-colors text-[11px]">
-                    {e.event}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0 text-[10px] font-mono">
-                  <span className="text-[var(--teal-deep)] opacity-80 group-hover:opacity-100">
-                    #{e.hash?.slice(0, 8)}
-                  </span>
-                  <span className="text-[9px] text-[var(--text-faint)]">
-                    {formatLedgerTimeAgo(e.timestamp)}
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between text-[11px] mt-2 pt-1 border-t" style={{ borderColor: "var(--border)", color: "var(--text-faint)" }}>
-          <div className="flex items-center gap-1.5">
-            <ShieldCheck size={12} style={{ color: "var(--green)" }} />
-            <span>
-              {ledger.total_entries > 0 ? `${ledger.total_entries} immutable blocks · tamper-evident` : "Append-only ledger · hash chain"}
-            </span>
-          </div>
-          <span className="text-[10px] opacity-75">Click entry to verify</span>
-        </div>
-      </Card>
-
-      {/* Modal: Cryptographic Proof Inspector */}
-      {selectedEntry && (
-        <Modal
-          title="Cryptographic Chain Proof"
-          icon={ShieldCheck}
-          onClose={() => setSelectedEntry(null)}
-        >
-          <div className="space-y-3 text-xs">
-            <div className="p-3 rounded-xl border" style={{ background: "var(--bg)", borderColor: "var(--border)" }}>
-              <div className="flex items-center justify-between mb-2">
-                <span className={`mv-chip ${tagToTone(selectedEntry.tag)}`}>
-                  {selectedEntry.tag}
-                </span>
-                <span className="mv-chip green">
-                  <Check size={11} /> HASH CHAIN VERIFIED
-                </span>
-              </div>
-              <div className="font-semibold text-sm text-[var(--text)] mb-1">
-                {selectedEntry.event}
-              </div>
-              <div className="text-[11px] text-[var(--text-dim)]">
-                Log Event ID: <span className="font-mono text-[var(--text)]">{selectedEntry.id}</span>
-              </div>
-            </div>
-
-            <div className="space-y-1.5 font-mono text-[11px]">
-              <div className="flex items-center justify-between p-2 rounded-lg" style={{ background: "var(--panel)" }}>
-                <span className="text-[var(--text-faint)]">Block Hash:</span>
-                <span className="text-[var(--teal-deep)] font-semibold select-all">
-                  0x{selectedEntry.hash}
-                </span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-lg" style={{ background: "var(--panel)" }}>
-                <span className="text-[var(--text-faint)]">Recorded At:</span>
-                <span className="text-[var(--text)]">
-                  {selectedEntry.timestamp ? new Date(selectedEntry.timestamp).toLocaleString() : "Real-time"}
-                </span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-lg" style={{ background: "var(--panel)" }}>
-                <span className="text-[var(--text-faint)]">Chain Invariant:</span>
-                <span className="text-[var(--green)]">SHA-256 Prev-Hash Linked</span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-lg" style={{ background: "var(--panel)" }}>
-                <span className="text-[var(--text-faint)]">Zero-Knowledge PHI:</span>
-                <span className="text-[var(--blue-deep)]">Verified (Zero Patient Data Leaked)</span>
-              </div>
-            </div>
-
-            <div className="p-2.5 rounded-lg text-[11px] leading-relaxed" style={{ background: "var(--teal-glow)", color: "var(--teal-deep)" }}>
-              This audit record is sealed into CryptCare&apos;s append-only hash chain. Every state transition links to its predecessor hash, guaranteeing mathematical immutability and non-repudiation.
-            </div>
-
-            <div className="flex justify-end pt-1">
-              <button className="mv-btn mv-btn-ghost text-xs py-1.5 px-3" onClick={() => setSelectedEntry(null)}>
-                Close Proof
-              </button>
-            </div>
-          </div>
-        </Modal>
-      )}
-    </>
-  );
+  const {data,loading,error,mutate}=useApi(()=>auditService.getTrustLedger(25),[]);
+  const [entry,select]=useState(null);
+  return <Card>
+    <div className="flex justify-between items-center">
+      <h4 className="font-semibold">Audit ledger</h4>
+      <button className="mv-btn mv-btn-ghost" disabled={loading} onClick={mutate}>Refresh ledger</button>
+    </div>
+    {error ? <p>Ledger unavailable.</p> : loading ? <p>Loading…</p> : <>
+      <p className="text-xs">{data?.total_entries ?? 0} events · Latest 25 · Select to inspect</p>
+      <div className="overflow-y-auto" style={{maxHeight:210}}>
+        {data?.entries?.map(e=><button key={e.id} className="block w-full text-left text-xs py-2 border-b" onClick={()=>select(e)}>
+          {e.tag} · {e.hash?.slice(0,8)} · {new Date(e.timestamp).toLocaleString()}
+        </button>)}
+      </div>
+    </>}
+    {entry && <Modal title="Audit entry" icon={ShieldCheck} onClose={()=>select(null)}>
+      <p>{entry.tag} · {new Date(entry.timestamp).toLocaleString()}</p>
+      <p className="break-all">Event ID · {entry.id}</p>
+      <p className="break-all">Hash · {entry.hash}</p>
+      <p>This view shows stored metadata. It does not independently verify the chain.</p>
+      <button className="mv-btn mv-btn-ghost" onClick={()=>select(null)}>Close entry</button>
+    </Modal>}
+  </Card>;
 };
 
 const SignatureModal = ({ onClose, onConfirm }) => {
@@ -563,10 +397,9 @@ const SignatureModal = ({ onClose, onConfirm }) => {
   return (
     <Modal title="Digital Signature Approval" icon={FileSignature} onClose={onClose}>
       <p className="text-sm mb-3" style={{ color: "var(--text-dim)" }}>
-        Sign below to cryptographically approve this access grant. Your signature is hashed and stored in the tamper-evident audit ledger.
+        Type your name to confirm this demo prescription. The local server signs the prescription after validation.
       </p>
       <input className="mv-input mv-focusable mb-3 italic" placeholder="Type your full name to sign" value={signed} onChange={(e) => setSigned(e.target.value)} style={{ fontFamily: "cursive", fontSize: 16 }} />
-      <div className="mv-chip blue mb-4"><KeyRound size={11} /> SIGNATURE HASH PREVIEW: 0x{signed ? signed.length.toString(16).padStart(4, "f") : "0000"}A2F1</div>
       <div className="flex gap-2 justify-end">
         <button className="mv-btn mv-btn-ghost" onClick={onClose}>Cancel</button>
         <button disabled={!signed} className="mv-btn mv-btn-primary" style={{ opacity: signed ? 1 : 0.5 }} onClick={() => { onConfirm(signed); onClose(); }}>
@@ -632,7 +465,7 @@ const UploadModal = ({ onClose }) => {
   );
 };
 
-const UploadPrescriptionModal = ({ onClose, currentUser }) => {
+const UploadPrescriptionModal = ({ onClose, onSaved, currentUser }) => {
   const [uploading, setUploading] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
   const [prescriptionNote, setPrescriptionNote] = useState("");
@@ -670,23 +503,9 @@ const UploadPrescriptionModal = ({ onClose, currentUser }) => {
       formData.append('note', prescriptionNote || 'Old prescription upload');
       formData.append('category', 'PRESCRIPTION');
 
-      console.log('Uploading prescription:', {
-        filename: selectedFile.name,
-        size: selectedFile.size,
-        patient_id: currentUser.user_id,
-      });
-
-      // Call API to upload
-      const response = await api.post('/vault/upload-document', formData, {
-        headers: {
-          'Content-Type': 'multipart/form-data',
-        },
-      });
-
-      console.log('Upload successful:', response.data);
-      alert('✅ Prescription uploaded successfully and encrypted!');
+      await api.post('/vault/upload-document', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+      onSaved();
       onClose();
-      window.location.reload(); // Refresh to show new document
     } catch (error) {
       console.error('Upload failed:', error);
       const errorMsg = error.response?.data?.detail || error.message || 'Unknown error';
@@ -873,7 +692,7 @@ const PatientOverview = ({ go, currentUser }) => {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard icon={FileText} label="Active Prescriptions" value={rxLoading ? "…" : activeRx.length} tone="teal" />
         <StatCard icon={CalendarClock} label="Upcoming Appointments" value={appointmentStats?.upcoming_this_week ?? "…"} sub="This week" tone="blue" />
-        <StatCard icon={Inbox} label="Pending Requests" value={pendingConsents.length} sub={pendingConsents.length > 0 ? "Action required" : "All reviewed"} tone={pendingConsents.length > 0 ? "amber" : "green"} />
+        <StatCard icon={Inbox} label="Pending Requests" value={pendingConsents?.length ?? "-"} sub={pendingConsents.length > 0 ? "Action required" : "All reviewed"} tone={pendingConsents.length > 0 ? "amber" : "green"} />
         <StatCard icon={ShieldAlert} label="Fraud Alerts" value={alerts.length} sub={`${alerts.filter(a => a.severity === "SEVERE").length} high severity`} tone="red" />
       </div>
 
@@ -962,8 +781,27 @@ const VaultView = ({ currentUser }) => {
   const { data: rxData, loading: rxL } = useApi(() => vaultService.getPrescriptions(pid), [pid]);
   const { data: allergyData, loading: aL } = useApi(() => vaultService.getAllergies(pid), [pid]);
   const { data: vacData, loading: vL } = useApi(() => vaultService.getVaccinations(pid), [pid]);
-  const loading = rxL || aL || vL;
+  const { data: docs, loading: docsLoading, mutate: reloadDocs, error: docsError } = useApi(
+    () => api.get('/vault/documents').then(response => response.data), [pid]
+  );
+  const downloadDocument = async record => {
+    try {
+      const response = await api.get('/vault/documents/' + record.id + '/download', { responseType: 'blob' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(response.data);
+      link.download = record.name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    } catch {
+      alert('Could not download this document.');
+    }
+  };
+  const loading = rxL || aL || vL || docsLoading;
   const allRecords = [
+    ...(docs || []).filter(d => d.category === 'PRESCRIPTION').map(d => ({
+      id: d.document_id, cat: 'Prescriptions', name: d.filename, available: d.available,
+      date: 'Uploaded ' + new Date(d.uploaded_at).toLocaleDateString()
+    })),
     ...(rxData || []).map(r => ({ id: r.prescription_id, cat: "Prescriptions", name: `Rx: ${r.items?.[0]?.medicine_name || "Prescription"}`, date: new Date(r.created_at).toLocaleDateString() })),
     ...(allergyData || []).map(a => ({ id: a.allergy_id, cat: "Allergies", name: `Allergy: ${a.allergen}`, date: "On record" })),
     ...(vacData || []).map(v => ({ id: v.vaccination_id, cat: "Vaccinations", name: v.vaccine_name, date: v.date_administered ? new Date(v.date_administered).toLocaleDateString() : "—" })),
@@ -1004,24 +842,35 @@ const VaultView = ({ currentUser }) => {
               <h4 className="font-semibold text-sm mt-3 truncate">{f.name}</h4>
               <p className="text-xs mt-0.5" style={{ color: "var(--text-faint)" }}>{f.cat}</p>
               <p className="text-xs mt-2" style={{ color: "var(--text-dim)" }}>{f.date}</p>
+              {f.available === true && <button className="mv-btn mv-btn-primary" onClick={() => downloadDocument(f)}>Download</button>}
+              {f.available === false && <p>Original file missing. Please upload again.</p>}
             </Card>
           ))}
         </div>
       )}
-      {showUpload && <UploadPrescriptionModal onClose={() => setShowUpload(false)} currentUser={currentUser} />}
+      {docsError && <p role="alert">Uploaded files could not be loaded.</p>}
+      {showUpload && <UploadPrescriptionModal onSaved={() => { setFilter("Prescriptions"); reloadDocs(); }} onClose={() => setShowUpload(false)} currentUser={currentUser} />}
     </div>
   );
 };
 
-const PrescriptionQRModal = ({ rxid, onClose }) => (
-  <Modal title="Prescription QR" icon={QrCode} onClose={onClose}>
-    <div className="mv-glass p-8 rounded-2xl mb-4 flex justify-center" style={{ background: "var(--bg-2)" }}>
-      <QrCode size={120} style={{ color: "var(--text)" }} />
-    </div>
-    <div className="mv-chip teal mb-3"><Lock size={11} /> Signed prescription QR — scan at pharmacy</div>
-    <p className="text-xs text-center" style={{ color: "var(--text-dim)" }}>Contains no PHI. Verified by Ed25519 signature.</p>
-  </Modal>
-);
+const PrescriptionQRModal = ({ rxid, onClose }) => {
+  const url = "/vault/prescriptions/" + rxid + "/qr";
+  const { data, error } = useApi(async () => {
+    const image = await api.get(url, { responseType: "blob" });
+    const text = await api.get(url, { params: { as_text: true } });
+    return { image: URL.createObjectURL(image.data), payload: text.data };
+  }, [rxid]);
+  useEffect(() => () => { if (data) URL.revokeObjectURL(data.image); }, [data]);
+  return <Modal title="Prescription QR" icon={QrCode} onClose={onClose}>
+    {error ? <p>Signed QR unavailable.</p> : !data ? <p>Loading...</p> : <>
+      <img src={data.image} className="w-full" alt="Signed prescription QR" />
+      <label>Signed payload for the demo pharmacist
+        <textarea className="mv-input" readOnly value={data.payload} onFocus={e => e.target.select()} />
+      </label>
+    </>}
+  </Modal>;
+};
 
 const PrescriptionsView = ({ currentUser }) => {
   const [qr, setQr] = useState(null);
@@ -1052,13 +901,19 @@ const PrescriptionsView = ({ currentUser }) => {
   );
 };
 
-const MedicationsView = () => (
+const MedicationsView = ({ currentUser }) => {
+  const { data, loading, error } = useApi(() => vaultService.getPrescriptions(currentUser.user_id), [currentUser.user_id]);
+  const medicationHistory = (data || []).flatMap(rx => (rx.items || []).map(item => ({
+    name: item.medicine_name, purpose: item.dosage || "-", started: new Date(rx.created_at).toLocaleDateString(), status: rx.status
+  })));
+  return (
   <div className="space-y-4">
     <SectionHeader icon={Pill} title="Medication History" desc="Full medication timeline across providers" />
     <Card>
       <table className="mv-table">
-        <thead><tr><th>Medication</th><th>Purpose</th><th>Started</th><th>Status</th></tr></thead>
+        <thead><tr><th>Medication</th><th>Dosage</th><th>Prescribed</th><th>Status</th></tr></thead>
         <tbody>
+          {loading ? <Loading /> : error ? <Empty msg="Could not load prescriptions" /> : !medicationHistory.length ? <Empty /> : null}
           {medicationHistory.map((m, i) => (
             <tr key={i}><td className="font-medium">{m.name}</td><td>{m.purpose}</td><td>{m.started}</td>
               <td><Pill_ tone={m.status === "Ongoing" ? "teal" : m.status === "Completed" ? "blue" : "amber"}>{m.status}</Pill_></td></tr>
@@ -1067,7 +922,8 @@ const MedicationsView = () => (
       </table>
     </Card>
   </div>
-);
+  );
+};
 
 const AllergiesView = ({ currentUser }) => {
   const { data, loading, mutate } = useApi(() => vaultService.getAllergies(currentUser?.user_id), [currentUser?.user_id]);
@@ -1082,7 +938,7 @@ const AllergiesView = ({ currentUser }) => {
     e.preventDefault();
     setSubmitting(true);
     try {
-      await vaultService.addAllergy({ patient_id: currentUser.user_id, allergen, severity });
+      await vaultService.addAllergy({ patient_id: currentUser.user_id, allergen, severity: severity.toUpperCase() });
       await mutate();
       setShowAdd(false);
       setAllergen("");
@@ -1111,7 +967,7 @@ const AllergiesView = ({ currentUser }) => {
             <div className="grid grid-cols-2 gap-3">
               <input className="mv-input" placeholder="Allergen (e.g. Penicillin)" value={allergen} onChange={e => setAllergen(e.target.value)} required />
               <select className="mv-input" value={severity} onChange={e => setSeverity(e.target.value)}>
-                <option>Mild</option><option>Moderate</option><option>Severe</option><option>Life-Threatening</option>
+                <option>Mild</option><option>Moderate</option><option>Severe</option>
               </select>
             </div>
             <button type="submit" className="mv-btn mv-btn-primary w-full" disabled={submitting || !allergen}>
@@ -1139,99 +995,61 @@ const AllergiesView = ({ currentUser }) => {
   );
 };
 
-const LabsView = ({ currentUser }) => {
-  const [reports, setReports] = useState([]);
-  const [loading, setLoading] = useState(true);
-
-  const [showAdd, setShowAdd] = useState(false);
-  const [testName, setTestName] = useState("");
-  const [summary, setSummary] = useState("");
-  const [file, setFile] = useState(null);
-  const [submitting, setSubmitting] = useState(false);
-
-  const fetchReports = async () => {
-    try {
-      const res = await api.get(`/lab/reports?patient_id=${currentUser?.user_id}`);
-      setReports(Array.isArray(res.data) ? res.data : []);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (currentUser) fetchReports();
-  }, [currentUser]);
-
-  const handleAdd = async (e) => {
+const LabsView = ({currentUser}) => {
+  const [test, setTest] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function orderTest(e) {
     e.preventDefault();
-    if (!file) return alert("Please select a file to upload");
-    setSubmitting(true);
+    setBusy(true);
     try {
-      const reqRes = await api.post('/lab/requests', {
-        patient_id: currentUser.user_id,
-        test_name: testName
-      });
-      const reqId = reqRes.data.request_id;
+      const row = await labService.createRequest({patient_id:currentUser.user_id, test_name:test.trim()});
+      setNotice("Requested " + row.test_name + ". Share this demo patient ID with the technician and approve their request under Access Requests: " + row.patient_id);
+      setTest("");
+    } catch { setNotice("Could not confirm the request. Check the test name and connection."); }
+    finally { setBusy(false); }
+  }
+  const { data: reports, loading, error } = useApi(() => api.get('/lab/reports').then(res => res.data), []);
+  const [details, setDetails] = useState({});
+  const [opening, setOpening] = useState(null);
 
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('summary_text', summary);
-      formData.append('document_type', 'LAB_SUMMARY');
-
-      await api.post(`/lab/requests/${reqId}/report`, formData);
-
-      await fetchReports();
-      setShowAdd(false);
-      setTestName("");
-      setSummary("");
-      setFile(null);
-    } catch (err) {
-      console.error(err);
-      alert(err?.response?.data?.detail || "Failed to upload report");
+  const openReport = async (id) => {
+    setOpening(id);
+    try {
+      const report = await labService.getReport(id);
+      setDetails(prev => ({ ...prev, [id]: report.summary || "No summary supplied." }));
+    } catch {
+      alert("Could not open this lab report. Please try again.");
     } finally {
-      setSubmitting(false);
+      setOpening(null);
     }
   };
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <SectionHeader icon={FlaskConical} title="Laboratory Reports" desc="Diagnostic tests and results" />
-        <button className="mv-btn mv-btn-primary text-xs py-1.5 px-3" onClick={() => setShowAdd(!showAdd)}>
-          {showAdd ? "Cancel" : "+ Upload Report"}
-        </button>
-      </div>
-
-      {showAdd && (
-        <Card className="mb-4">
-          <form onSubmit={handleAdd} className="space-y-3">
-            <h4 className="font-semibold text-sm">Upload New Lab Report</h4>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <input className="mv-input" placeholder="Test Name (e.g. Complete Blood Count)" value={testName} onChange={e => setTestName(e.target.value)} required />
-              <input type="file" className="mv-input" onChange={e => setFile(e.target.files[0])} accept=".pdf,.txt,.csv" required />
-            </div>
-            <textarea className="mv-input" placeholder="Summary or Notes" value={summary} onChange={e => setSummary(e.target.value)} required />
-            <button type="submit" className="mv-btn mv-btn-primary w-full" disabled={submitting || !file || !testName || !summary}>
-              {submitting ? "Uploading..." : "Upload Report"}
-            </button>
-          </form>
-        </Card>
-      )}
-
+      <SectionHeader icon={FlaskConical} title="Laboratory Reports" desc="Results uploaded by your lab" />
+      <Card><form onSubmit={orderTest} className="space-y-2">
+        <label>New demo test<input className="mv-input" required maxLength={200} value={test} onChange={e=>setTest(e.target.value)} /></label>
+        <button className="mv-btn mv-btn-primary" disabled={busy || !test.trim()}>Request test</button>
+        <p role="status" className="break-all">{notice}</p>
+      </form></Card>
       <Card>
         <table className="mv-table">
           <thead><tr><th>Test</th><th>Summary</th><th>Uploaded</th><th>Type</th></tr></thead>
           <tbody>
             {loading && <Loading />}
-            {!loading && reports.length === 0 && <Empty msg="No lab reports found." />}
-            {reports.map(r => (
+            {error && <tr><td colSpan={4}>Could not load lab reports.</td></tr>}
+            {!loading && !error && !reports?.length && <Empty msg="No lab reports found." />}
+            {reports?.map(r => (
               <tr key={r.report_id}>
-                <td className="font-medium">{r.test_name || r.document_type}</td>
-                <td className="text-xs" style={{ color: "var(--text-dim)" }}>{r.report_summary || "Encrypted - view report to decrypt"}</td>
-                <td className="text-xs">{r.uploaded_at ? new Date(r.uploaded_at).toLocaleDateString() : "-"}</td>
-                <td><Pill_ tone="teal">{r.document_type || "LAB_SUMMARY"}</Pill_></td>
+                <td className="font-medium">{r.test_name}</td>
+                <td>{details[r.report_id] ?? (
+                  <button className="mv-btn text-xs" onClick={() => openReport(r.report_id)} disabled={opening !== null}>
+                    {opening === r.report_id ? "Opening..." : "View summary"}
+                  </button>
+                )}</td>
+                <td>{new Date(r.uploaded_at).toLocaleDateString()}</td>
+                <td><Pill_ tone="teal">{r.document_type}</Pill_></td>
               </tr>
             ))}
           </tbody>
@@ -1255,20 +1073,11 @@ const EmergencyInfoView = ({ currentUser }) => {
     e.preventDefault();
     setSubmitting(true);
     try {
-      const token = localStorage.getItem("access_token");
-      const res = await fetch("http://127.0.0.1:8000/api/v1/emergency/contact", {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          emergency_contact_name: contactName,
-          emergency_contact_phone: contactPhone,
-          blood_group: bloodGroup
-        })
+      await api.put('/emergency/contact', {
+        emergency_contact_name: contactName,
+        emergency_contact_phone: contactPhone,
+        blood_group: bloodGroup,
       });
-      if (!res.ok) throw new Error("Failed to update emergency contact info");
       alert("Emergency contact information saved successfully!");
       setEditMode(false);
     } catch (err) {
@@ -1352,37 +1161,34 @@ const EmergencyInfoView = ({ currentUser }) => {
 const AIAssistantView = ({ currentUser }) => {
   const firstName = currentUser?.full_name?.split(" ")[0] || "there";
   const [messages, setMessages] = useState([
-    { from: "ai", text: `Hello ${firstName}, I'm your AI Medical Assistant. I can explain medications, side effects, or general health guidance. How can I help today?` },
+    { from: "ai", text: `Hello ${firstName}, I'm your AI Medical Assistant. This is a local AI demo for general health education. Please do not include any personal or medical record details.` },
   ]);
   const [input, setInput] = useState("");
   const endRef = useRef(null);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
-  const send = async () => {
-    if (!input.trim()) return;
-    const userMessage = input;
+  const [waiting, setWaiting] = useState(false);
+  const send = async (question = input) => {
+    if (waiting || !question.trim()) return;
+    const userMessage = question;
     setMessages(m => [...m, { from: "user", text: userMessage }]);
     setInput("");
 
+    const answer = tamilReference(userMessage);
+    if (answer) {
+      setMessages(m => [...m, { from: "ai", source: "reference", text: answer }]);
+      return;
+    }
+    setWaiting(true);
     // Add loading indicator
     setMessages(m => [...m, { from: "ai", text: "..." }]);
 
     try {
-      const token = localStorage.getItem("access_token");
-      const res = await fetch("http://127.0.0.1:8000/api/v1/ai/chat", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`
-        },
-        body: JSON.stringify({ message: userMessage })
-      });
-      if (!res.ok) throw new Error("Failed to get AI response");
-      const data = await res.json();
+      const { data } = await api.post('/ai/chat', { message: userMessage });
 
       // Replace loading indicator with actual response
       setMessages(m => {
         const newM = [...m];
-        newM[newM.length - 1] = { from: "ai", text: data.reply };
+        newM[newM.length - 1] = { from: "ai", text: data.reply, source: data.source };
         return newM;
       });
     } catch (err) {
@@ -1392,11 +1198,20 @@ const AIAssistantView = ({ currentUser }) => {
         newM[newM.length - 1] = { from: "ai", text: "Sorry, I am currently unable to process your request." };
         return newM;
       });
+    } finally {
+      setWaiting(false);
     }
   };
   return (
     <div className="space-y-4">
-      <SectionHeader icon={Bot} title="AI Medical Assistant" desc="Conversational guidance on medications and general health" />
+      <SectionHeader icon={Bot} title="AI Medical Assistant" desc="NVIDIA Nemotron local demo · English only · general education only" />
+      <details className="mb-3">
+        <summary className="cursor-pointer">Tamil FAQ · Prewritten answers</summary>
+        <div className="flex flex-wrap gap-2 mt-2" lang="ta">
+          {tamilTopics.map(topic => <button key={topic.question} className="mv-btn mv-btn-ghost"
+            disabled={waiting} onClick={() => send(topic.question)}>{topic.question}</button>)}
+        </div>
+      </details>
       <Card className="flex flex-col" style={{ height: 480 }}>
         <div className="flex-1 overflow-y-auto mv-scroll space-y-3 pr-1">
           {messages.map((m, i) => (
@@ -1404,15 +1219,20 @@ const AIAssistantView = ({ currentUser }) => {
               <div className="px-4 py-2.5 rounded-2xl text-sm max-w-[75%]" style={{
                 background: m.from === "user" ? "linear-gradient(135deg, var(--teal), var(--blue))" : "var(--panel)",
                 color: m.from === "user" ? "#fff" : "var(--text)", border: m.from === "ai" ? "1px solid var(--border)" : "none",
-              }}>{m.text}</div>
+              }}>
+                {m.source === "reference" && <span className="block text-xs mb-1">Tamil FAQ · Prewritten answer</span>}
+                {m.source === "local_model" && <span className="block text-xs opacity-70 mb-1">NVIDIA Nemotron · Local AI</span>}
+                {m.source === "unavailable" && <span className="block text-xs opacity-70 mb-1">Local AI offline</span>}
+                {m.text}
+              </div>
             </div>
           ))}
           <div ref={endRef} />
         </div>
         <div className="flex gap-2 mt-3">
-          <input className="mv-input mv-focusable" placeholder="Ask about a medication, side effect, or symptom…" value={input}
+          <input className="mv-input mv-focusable" placeholder="Ask a general health education question…" maxLength={2000} value={input}
             onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === "Enter" && send()} />
-          <button className="mv-btn mv-btn-primary" onClick={send}><Send size={14} /></button>
+          <button className="mv-btn mv-btn-primary" disabled={waiting} onClick={() => send()}><Send size={14} /></button>
         </div>
       </Card>
       <div className="mv-chip amber"><AlertTriangle size={11} /> AI guidance is informational only and does not replace professional medical advice.</div>
@@ -1639,18 +1459,52 @@ const VaccinationsView = ({ currentUser }) => {
 };
 
 const PatientClaimsView = ({ currentUser }) => {
-  const { data, loading } = useApi(() => insuranceService.getClaims(), [currentUser?.user_id]);
+  const {data, loading, error, mutate} = useApi(()=>insuranceService.getClaims(),[]);
+  const {data:options, error:unavailable} = useApi(async()=>{
+    const [providers,rx,reports]=await Promise.all([api.get("/insurance/providers"),vaultService.getPrescriptions(currentUser.user_id),api.get("/lab/reports")]);
+    return {providers:providers.data, records:[
+      ...rx.map(r=>["prescriptions",r.prescription_id,"Prescription"]),
+      ...reports.data.map(r=>["lab_reports",r.report_id,r.test_name])
+    ]};
+  },[currentUser.user_id]);
+  const [busy,setBusy]=useState(false);
+  const [message,notify]=useState("");
+  async function submit(e){
+    e.preventDefault();
+    const form=e.currentTarget, fields=new FormData(form);
+    const [resource_type,resource_id]=fields.get("record").split(":");
+    setBusy(true);
+    try {
+      await insuranceService.submitClaim({resource_type,resource_id,insurer_id:fields.get("provider"),amount:Number(fields.get("amount"))});
+      form.reset(); notify("Claim submitted."); mutate();
+    } catch {notify("Could not confirm submission. Check your claims before retrying.");}
+    finally {setBusy(false);}
+  }
   const claims = Array.isArray(data) ? data : [];
   const statusTone = s => s === "APPROVED" ? "green" : s === "REJECTED" ? "red" : "amber";
   return (
     <div className="space-y-4">
       <SectionHeader icon={FileText} title="My Insurance Claims" desc="Claims submitted to your insurer" />
       <Card>
+        {unavailable ? <p>Could not load insurers or records.</p> : !options ? <p>Loading options…</p> :
+        !options.providers.length ? <p>No verified insurers available.</p> : !options.records.length ? <p>A prescription or lab report is needed to file a claim.</p> :
+        <form onSubmit={submit} className="space-y-3">
+          <label>Insurer<select required name="provider" className="mv-input"><option value="">Choose insurer</option>
+          {options.providers.map(x=><option key={x.id} value={x.id}>{x.name} · {x.id.slice(0,8)}</option>)}</select></label>
+          <label>Record<select required name="record" className="mv-input"><option value="">Choose record</option>
+          {options.records.map(([type,id,name])=><option key={id} value={type+":"+id}>{name} · {id.slice(0,8)}</option>)}</select></label>
+          <label>Amount (₹)<input name="amount" type="number" required min="0.01" step="0.01" className="mv-input"/></label>
+          <button className="mv-btn mv-btn-primary" disabled={busy}>Submit claim</button>
+        </form>}
+        <p role="status">{message}</p>
+      </Card>
+      {error && <p>Claims unavailable.</p>}
+      <Card>
         <table className="mv-table">
           <thead><tr><th>Claim ID</th><th>Resource</th><th>Amount</th><th>Status</th><th>Date</th></tr></thead>
           <tbody>
             {loading && <Loading />}
-            {!loading && claims.length === 0 && <Empty msg="No insurance claims found." />}
+            {!loading && !error && claims.length === 0 && <Empty msg="No insurance claims found." />}
             {claims.map(c => (
               <tr key={c.claim_id}>
                 <td className="mv-font-mono text-xs">{c.claim_id.slice(0, 8)}...</td>
@@ -1672,17 +1526,16 @@ const PatientClaimsView = ({ currentUser }) => {
 /* ---------------------------------------------------------------------- */
 
 const DoctorOverview = ({ go, currentUser }) => {
-  const { data: rxData } = useApi(() => api.get('/vault/prescriptions').then(r => r.data).catch(() => []), []);
+  const { data: stats } = useApi(() => appointmentService.getAppointmentStats(), []);
   const { data: consentData } = useApi(() => consentService.getMyRequests(), []);
-  const rxList = Array.isArray(rxData) ? rxData : [];
-  const pendingConsents = (consentData?.consents || []).filter(c => c.status === "PENDING");
+  const pendingConsents = consentData?.consents?.filter(c => c.status === "PENDING");
   return (
     <div className="space-y-5">
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard icon={FileSignature} label="Prescriptions Issued" value={rxList.length} tone="teal" />
-        <StatCard icon={Inbox} label="Pending Consents" value={pendingConsents.length} tone="blue" />
-        <StatCard icon={Sparkles} label="AI Safety Active" value="ON" tone="green" />
-        <StatCard icon={ShieldCheck} label="MFA Status" value="Active" tone="amber" />
+        <StatCard icon={CalendarClock} label="Scheduled appointments" value={stats?.scheduled ?? "-"} tone="teal" />
+        <StatCard icon={Inbox} label="Pending Consents" value={pendingConsents?.length ?? "-"} tone="blue" />
+        <StatCard icon={Sparkles} label="Safety Rules" value="Rule-based" tone="green" />
+        <StatCard icon={ShieldCheck} label="Role" value={currentUser.role} tone="amber" />
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <Card className="lg:col-span-2">
@@ -1693,7 +1546,7 @@ const DoctorOverview = ({ go, currentUser }) => {
           <div className="flex gap-3 flex-wrap">
             <button className="mv-btn mv-btn-primary" onClick={() => go("prescribe")}><FileSignature size={14} /> New Prescription</button>
             <button className="mv-btn mv-btn-ghost" onClick={() => go("search")}><Search size={14} /> Patient Search</button>
-            <button className="mv-btn mv-btn-ghost" onClick={() => go("clinical-ai")}><Sparkles size={14} /> AI Safety Check</button>
+            <button className="mv-btn mv-btn-ghost" onClick={() => go("clinical-ai")}><Sparkles size={14} /> Prescription safety checks</button>
           </div>
           <p className="text-xs mt-4" style={{ color: "var(--text-dim)" }}>
             Logged in as <strong>{currentUser?.full_name}</strong> · {currentUser?.email}
@@ -1707,7 +1560,9 @@ const DoctorOverview = ({ go, currentUser }) => {
 
 const PatientSearchView = ({ currentUser }) => {
   const [patientId, setPatientId] = useState("");
-  const [resourceType, setResourceType] = useState("all");
+  const [resourceType, setResourceType] = useState("prescriptions");
+  const [permission, setPermission] = useState("READ");
+  const { data: requests, mutate: refresh } = useApi(() => consentService.getMyRequests(), []);
   const [requesting, setRequesting] = useState(false);
   const [done, setDone] = useState(false);
   const [err, setErr] = useState("");
@@ -1715,9 +1570,10 @@ const PatientSearchView = ({ currentUser }) => {
     if (!patientId.trim()) return;
     setRequesting(true); setErr(""); setDone(false);
     try {
-      await consentService.requestConsent({ patient_id: patientId.trim(), resource_type: resourceType, permission: "READ" });
+      await consentService.requestConsent({ patient_id: patientId.trim(), resource_type: resourceType, permission });
+      refresh();
       setDone(true);
-    } catch (e) { setErr(e?.response?.data?.detail || "Request failed"); }
+    } catch (e) { setErr(String(e.response?.data?.detail?.[0]?.msg || e.response?.data?.detail || "Request failed")); }
     finally { setRequesting(false); }
   };
   return (
@@ -1728,11 +1584,17 @@ const PatientSearchView = ({ currentUser }) => {
           <label className="text-xs font-semibold" style={{ color: "var(--text-faint)" }}>PATIENT IDENTIFIER (EMAIL OR UUID)</label>
           <div className="flex gap-2 mt-1.5 flex-wrap sm:flex-nowrap">
             <input className="mv-input mv-focusable flex-1" placeholder="e.g. patient@example.com or patient UUID..." value={patientId} onChange={e => setPatientId(e.target.value)} />
-            <select className="mv-input mv-focusable w-auto" value={resourceType} onChange={e => setResourceType(e.target.value)}>
-              <option value="all">All Records (all)</option>
+            <select className="mv-input mv-focusable w-auto" value={resourceType} onChange={e => { setResourceType(e.target.value); setPermission("READ"); setDone(false); }}>
+              <option value="blood_requests">Blood requests</option>
               <option value="prescriptions">Prescriptions</option>
               <option value="lab_reports">Lab Reports</option>
               <option value="vitals">Vital Signs</option>
+            </select>
+            <select aria-label="Permission" className="mv-input w-auto" value={permission}
+              onChange={e => { setPermission(e.target.value); setDone(false); }}>
+              <option value="READ">Read</option>
+              <option value="WRITE">Write</option>
+              <option value="BOTH">Read and write</option>
             </select>
             <button className="mv-btn mv-btn-primary whitespace-nowrap" onClick={request} disabled={requesting || !patientId.trim()}>
               <Inbox size={14} /> {requesting ? "Sending..." : "Request Consent"}
@@ -1740,16 +1602,14 @@ const PatientSearchView = ({ currentUser }) => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 text-xs flex-wrap">
-          <span style={{ color: "var(--text-faint)" }}>Quick demo patients:</span>
-          <button type="button" className="mv-chip blue cursor-pointer hover:opacity-80" onClick={() => setPatientId("patient@example.com")}>
-            patient@example.com
-          </button>
-          <button type="button" className="mv-chip teal cursor-pointer hover:opacity-80" onClick={() => setPatientId("meenashreej@gmail.com")}>
-            meenashreej@gmail.com
-          </button>
-        </div>
-
+        <p className="text-sm">Request prescription write access to issue a prescription, vitals read access to assign a nurse, or blood request write access to submit a request. Each requires patient approval.</p>
+        <button type="button" className="mv-btn mv-btn-ghost" onClick={refresh}>Refresh consent status</button>
+        {requests?.consents?.map(item => (
+          <div key={item.consent_id} className="text-sm break-words">
+            {item.resource_type} / {item.permission} / {item.status}
+            <p>Patient ID <code>{item.patient_id}</code></p>
+          </div>
+        ))}
         {done && <div className="mv-chip green"><Check size={11} /> Consent request successfully dispatched to patient dashboard!</div>}
         {err && <div className="text-sm text-red-500 p-2 rounded-lg bg-red-500/10 border border-red-500/20">{err}</div>}
       </Card>
@@ -1757,21 +1617,25 @@ const PatientSearchView = ({ currentUser }) => {
   );
 };
 
-const CreatePrescriptionView = () => {
+const CreatePrescriptionView = ({draft, saveDraft}) => {
+  const [saved,setSaved]=useState(false);
   const [sig, setSig] = useState(false);
   const [signed, setSigned] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const [patientId, setPatientId] = useState("");
-  const [medication, setMedication] = useState("Atorvastatin 20mg");
-  const [dosageFreq, setDosageFreq] = useState("Once daily, evening");
-  const [duration, setDuration] = useState("90");
-  const [notes, setNotes] = useState("Continue cholesterol management; recheck lipid panel in 3 months.");
-  const [diagnosis, setDiagnosis] = useState("Hyperlipidemia");
+  const [patientId, setPatientId] = useState(draft?.patientId ?? "");
+  const [medication, setMedication] = useState(draft?.medication ?? "");
+  const [dose, setDose] = useState(draft?.dose ?? "");
+  const [dosageFreq, setDosageFreq] = useState(draft?.dosageFreq ?? "");
+  const [duration, setDuration] = useState(draft?.duration ?? "");
+  const [notes, setNotes] = useState(draft?.notes ?? "");
+  const [diagnosis, setDiagnosis] = useState(draft?.diagnosis ?? "");
 
+  useEffect(()=>{setSaved(false);setSigned(false)},[patientId,medication,dose,dosageFreq,duration,notes,diagnosis]);
   const handleSign = async () => {
     setSig(false);
+    setSigned(false);
     setLoading(true);
     setError(null);
     try {
@@ -1782,20 +1646,21 @@ const CreatePrescriptionView = () => {
         items: [
           {
             medicine_name: medication,
-            dosage: "20mg",
+            dosage: dose || null,
             frequency: dosageFreq,
-            duration_days: parseInt(duration) || 90
+            duration_days: duration ? Number(duration) : null
           }
         ]
       };
       await vaultService.createPrescription(payload);
+      saveDraft(null); setSaved(false);
       setSigned(true);
     } catch (err) {
       const detail = err.response?.data?.detail;
-      if (detail && (detail.includes("is not permitted") || detail.includes("Forbidden"))) {
+      if (typeof detail === "string" && (detail.includes("is not permitted") || detail.includes("Forbidden"))) {
         setError(`${detail}. Multi-tab session mismatch: another tab changed your active account. Please refresh this page or re-login as Doctor.`);
       } else {
-        setError(detail || "Failed to create prescription. Check patient ID.");
+        setError(typeof detail === "string" ? detail : detail?.message || detail?.[0]?.msg || "Could not issue prescription.");
       }
     } finally {
       setLoading(false);
@@ -1815,6 +1680,7 @@ const CreatePrescriptionView = () => {
             <div><label className="text-xs font-semibold" style={{ color: "var(--text-faint)" }}>MEDICATION</label><input className="mv-input mv-focusable mt-1" value={medication} onChange={e => setMedication(e.target.value)} /></div>
           </div>
           <div className="grid grid-cols-2 gap-3">
+            <label>Dosage<input className="mv-input" value={dose} onChange={e => setDose(e.target.value)} /></label>
             <div><label className="text-xs font-semibold" style={{ color: "var(--text-faint)" }}>DOSAGE FREQUENCY</label><input className="mv-input mv-focusable mt-1" value={dosageFreq} onChange={e => setDosageFreq(e.target.value)} /></div>
             <div><label className="text-xs font-semibold" style={{ color: "var(--text-faint)" }}>DURATION (DAYS)</label><input className="mv-input mv-focusable mt-1" type="number" value={duration} onChange={e => setDuration(e.target.value)} /></div>
           </div>
@@ -1823,8 +1689,9 @@ const CreatePrescriptionView = () => {
           {error && <div className="text-sm text-red-500 p-2 bg-red-50 dark:bg-red-900/20 rounded-lg mt-2">{error}</div>}
 
           <div className="flex justify-end gap-2 pt-2">
-            <button className="mv-btn mv-btn-ghost">Save Draft</button>
-            <button className="mv-btn mv-btn-primary" disabled={loading || !patientId} onClick={() => setSig(true)}>
+            <button className="mv-btn mv-btn-ghost" disabled={loading || signed} onClick={()=>{saveDraft({patientId,medication,dose,dosageFreq,duration,notes,diagnosis});setSaved(true)}}>Save Draft</button>
+            {saved && <span role="status">Draft saved until refresh or sign out.</span>}
+            <button className="mv-btn mv-btn-primary" disabled={loading || signed || !patientId.trim() || !medication.trim()} onClick={() => setSig(true)}>
               <FileSignature size={14} /> {loading ? "Signing..." : "Sign & Issue"}
             </button>
           </div>
@@ -1838,7 +1705,7 @@ const CreatePrescriptionView = () => {
                 <span>{d.pair}</span><Pill_ tone={RiskTone(d.risk)}>{d.risk}</Pill_>
               </div>
             ))}
-            <div className="text-xs mt-2" style={{ color: "var(--text-dim)" }}>No duplicate medications or allergy conflicts found for this patient.</div>
+            <div className="text-xs mt-2" style={{ color: "var(--text-dim)" }}>Illustrative examples only. Actual safety checks run on the server when a prescription is submitted.</div>
           </div>
         </Card>
       </div>
@@ -1847,31 +1714,12 @@ const CreatePrescriptionView = () => {
   );
 };
 
-const ClinicalAIView = () => (
-  <div className="space-y-4">
-    <SectionHeader icon={Sparkles} title="AI Clinical Safety Analysis" desc="Automated drug interaction and allergy review" />
-    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-      <StatCard icon={AlertTriangle} label="Interaction Risk" value="Check active Rx" tone="amber" />
-      <StatCard icon={Pill} label="Duplicate Meds" value="Monitored" tone="green" />
-      <StatCard icon={ShieldAlert} label="Allergy Conflicts" value="Monitored" tone="green" />
-    </div>
-    <Card>
-      <h4 className="font-semibold text-sm mb-3">Known Interaction Reference</h4>
-      <table className="mv-table">
-        <thead><tr><th>Pair</th><th>Risk</th><th>Clinical Note</th></tr></thead>
-        <tbody>
-          {[
-            { pair: "Metformin + Atorvastatin", risk: "Low", note: "No clinically significant interaction observed." },
-            { pair: "Ibuprofen + Losartan", risk: "Moderate", note: "May reduce antihypertensive effect; monitor BP." },
-            { pair: "Amoxicillin + Warfarin", risk: "High", note: "Increases bleeding risk — alternative antibiotic advised." },
-          ].map((d, i) => (
-            <tr key={i}><td className="font-medium">{d.pair}</td><td><Pill_ tone={RiskTone(d.risk)}>{d.risk}</Pill_></td><td style={{ color: "var(--text-dim)" }}>{d.note}</td></tr>
-          ))}
-        </tbody>
-      </table>
-      <p className="text-xs mt-3" style={{ color: "var(--text-faint)" }}>Full interaction checking runs at prescription creation via FAISS drug matching engine.</p>
-    </Card>
-  </div>
+const ClinicalAIView = ({ go }) => (
+  <Card>
+    <SectionHeader icon={Sparkles} title="Prescription safety checks"
+      desc="The demo checks for interactions, allergies and duplicates when you submit a prescription. Standalone AI analysis is unavailable." />
+    <button className="mv-btn mv-btn-primary" onClick={() => go("prescribe")}>Create prescription</button>
+  </Card>
 );
 
 const PatientHistoryView = ({ currentUser }) => {
@@ -1916,13 +1764,12 @@ const PatientHistoryView = ({ currentUser }) => {
 /* ---------------------------------------------------------------------- */
 
 const NurseOverview = ({ currentUser }) => {
-  const { data: vitalsData } = useApi(() => api.get('/nursing/vitals/recent').then(r => r.data).catch(() => ({ vitals: [] })), []);
   return (
     <div className="space-y-5">
       <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
         <StatCard icon={HeartPulse} label="Vitals Role" value="Active" tone="teal" />
-        <StatCard icon={ClipboardCheck} label="Scope" value="Vitals only" sub="Read-only prescriptions" tone="green" />
-        <StatCard icon={ShieldCheck} label="MFA Status" value="Active" tone="blue" />
+        <StatCard icon={ClipboardCheck} label="Scope" value="By consent" sub="Vitals and administration logs" tone="green" />
+        <StatCard icon={ShieldCheck} label="Role" value={currentUser.role} tone="blue" />
       </div>
       <Card>
         <h4 className="font-semibold text-sm mb-3">Role Scope (RBAC)</h4>
@@ -1940,35 +1787,75 @@ const NurseOverview = ({ currentUser }) => {
   );
 };
 
-const MedAdminView = () => {
-  const [patients, setPatients] = useState([]);
-  const [patientId, setPatientId] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [rx, setRx] = useState([]);
-
-  useEffect(() => {
-    nursingService.getNursePatients().then(data => {
-      setPatients(data || []);
-      if (data && data.length > 0) {
-        setPatientId(data[0].patient_id);
+const DoseLog = ({ patientId, rx }) => {
+  const url = "/nursing/patients/" + patientId + "/administrations";
+  const {data, loading, error, mutate} = useApi(() => api.get(url).then(r => r.data), [patientId]);
+  const [item, select] = useState("");
+  const [when, change] = useState("");
+  const [busy, pending] = useState(false);
+  const [message, notify] = useState("");
+  const items = rx.flatMap(p => p.items || []);
+  const submit = async (e, request) => {
+    e.preventDefault();
+    if (busy) return;
+    pending(true);
+    try {
+      if (request) {
+        await consentService.requestConsent({patient_id: patientId, resource_type:"medication_administrations", permission:"BOTH"});
+        notify("Requested. Refresh after patient approval.");
+      } else {
+        await api.post(url, {item_id:item, given_at:new Date(when).toISOString()});
+        select(""); change(""); notify("Administration saved."); mutate();
       }
-    }).catch(err => console.error(err));
-  }, []);
+    } catch (err) {
+      const detail = err.response?.data?.detail;
+      notify(typeof detail === "string" ? detail : "Could not confirm. Refresh before retrying.");
+    } finally { pending(false); }
+  };
+  return <Card className="space-y-3">
+    <h4 className="font-semibold">Administration log · Demo only</h4>
+    {loading ? <p>Loading…</p> : error ? error.response?.status === 403 ?
+      <button disabled={busy} className="mv-btn mv-btn-primary" onClick={e => submit(e,true)}>Request patient approval to view and record administrations</button>
+      : <p>History unavailable. Refresh to retry.</p> : <>
+      {items.length > 0 && <form className="space-y-3" onSubmit={e => submit(e,false)}>
+        <label>Prescribed medicine and dose<select required className="mv-input" value={item} onChange={e => {select(e.target.value); notify("");}}>
+          <option value="">Select medicine…</option>
+          {items.map(i => <option key={i.item_id} value={i.item_id}>{i.medicine_name} {i.dosage} · {i.item_id.slice(0,8)}</option>)}
+        </select></label>
+        <label>Given at (local time)<input required className="mv-input" type="datetime-local" value={when} onChange={e => {change(e.target.value); notify("");}} /></label>
+        <button className="mv-btn mv-btn-primary" disabled={busy || !items.some(i => i.item_id === item)}>Record as given</button>
+      </form>}
+      <h5>Recent administrations (latest 100)</h5>
+      {data?.length === 0 && <p>No administrations recorded.</p>}
+      {data?.map((a,k) => <p key={k}>{new Date(a.given_at).toLocaleString()} · {a.medicine} {a.dosage} · Nurse {a.nurse.slice(0,8)}</p>)}
+    </>}
+    <p role="status">{message}</p>
+  </Card>;
+};
 
-  useEffect(() => {
-    if (!patientId) {
-      setRx([]);
-      return;
+const MedAdminView = () => {
+  const { data: patients = [], error: listError, loading: finding, mutate: refresh } = useApi(
+    () => nursingService.getNursePatients(), []
+  );
+  const [patientId, setPatientId] = useState("");
+  const [notice, setNotice] = useState("");
+  const [requesting, setRequesting] = useState(false);
+  const { data, error, loading, mutate } = useApi(
+    async () => patientId ? { patientId, rows: await vaultService.getPrescriptions(patientId) } : null,
+    [patientId]
+  );
+  const rx = data?.patientId === patientId && !error ? data.rows.filter(row => row.status === "ACTIVE") : [];
+  const requestRead = async () => {
+    setRequesting(true);
+    try {
+      await consentService.requestConsent({ patient_id: patientId, resource_type: "prescriptions", permission: "READ" });
+      setNotice("Consent requested. Refresh after patient approval.");
+    } catch (err) {
+      setNotice(err.response?.status === 409 ? "Request already pending." : "Could not request access.");
+    } finally {
+      setRequesting(false);
     }
-    setLoading(true);
-    vaultService.getPrescriptions(patientId)
-      .then(data => setRx(data || []))
-      .catch(err => {
-        console.error(err);
-        setRx([]);
-      })
-      .finally(() => setLoading(false));
-  }, [patientId]);
+  };
 
   return (
     <div className="space-y-4">
@@ -1976,23 +1863,33 @@ const MedAdminView = () => {
       <Card className="space-y-3">
         <div>
           <label className="text-xs font-semibold" style={{ color: "var(--text-faint)" }}>SELECT PATIENT</label>
-          <select className="mv-input mt-1" value={patientId} onChange={e => setPatientId(e.target.value)}>
+          <select className="mv-input mt-1" disabled={requesting} value={patientId} onChange={e => { setNotice(""); setPatientId(e.target.value); }}>
             <option value="">Select a patient...</option>
-            {patients.map(p => (
+            {(patients || []).map(p => (
               <option key={p.patient_id} value={p.patient_id}>{p.patient_id}</option>
             ))}
           </select>
         </div>
       </Card>
 
-      {patientId && (
+      {listError && <p>Assigned patients unavailable.</p>}
+      {!finding && !listError && !patients?.length && <p>No approved assignments yet.</p>}
+      <button className="mv-btn mv-btn-ghost" onClick={() => { refresh(); mutate(); setNotice(""); }}>Refresh</button>
+      {patientId && error?.response?.status === 403 && <div>
+        <p>Prescription read consent required.</p>
+        <button className="mv-btn mv-btn-primary" disabled={requesting || !!notice} onClick={requestRead}>Request read access</button>
+        <p role="status">{notice}</p>
+      </div>}
+      {patientId && error && error.response?.status !== 403 && <p>Could not load prescriptions.</p>}
+      {patientId && !loading && !error && data?.patientId === patientId && <DoseLog key={patientId} patientId={patientId} rx={rx} />}
+      {patientId && !error && (
         <Card>
           <h4 className="font-semibold text-sm mb-3">Active Prescriptions</h4>
           <table className="mv-table">
             <thead><tr><th>Medications</th><th>Issued</th><th>Status</th></tr></thead>
             <tbody>
               {loading && <tr><td colSpan="3" className="text-center py-4 text-gray-500">Loading prescriptions...</td></tr>}
-              {!loading && rx.length === 0 && <tr><td colSpan="3" className="text-center py-4 text-gray-500">No prescriptions found. Check patient consent.</td></tr>}
+              {!loading && rx.length === 0 && <tr><td colSpan="3" className="text-center py-4 text-gray-500">No active prescriptions.</td></tr>}
               {!loading && rx.map(p => (
                 <tr key={p.prescription_id}>
                   <td>{(p.items || []).map(i => <div key={i.item_id} className="text-sm">{i.medicine_name} {i.dosage}</div>)}</td>
@@ -2046,92 +1943,96 @@ const ScheduleView = () => (
 /* PHARMACIST VIEWS                                                      */
 /* ---------------------------------------------------------------------- */
 
-const PharmacyOverview = () => (
-  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-    <StatCard icon={BadgeCheck} label="Verified Today" value="37" tone="green" />
-    <StatCard icon={PackageSearch} label="Pending Dispense" value="6" tone="teal" />
-    <StatCard icon={AlertTriangle} label="Interaction Flags" value="2" tone="amber" />
-    <StatCard icon={ShieldAlert} label="Fraud Holds" value="1" tone="red" />
-  </div>
+const PharmacyOverview = ({ go }) => (
+  <Card>
+    <h2>Prescription verification</h2>
+    <p>Use the signed payload from a demo patient's prescription QR.</p>
+    <button className="mv-btn mv-btn-primary" onClick={() => go("verify")}>Verify prescription</button>
+  </Card>
 );
 
-const VerifyView = () => {
-  const [rxid, setRxid] = useState("RX-99281");
-  const [verified, setVerified] = useState(false);
-  return (
-    <div className="space-y-4">
-      <SectionHeader icon={BadgeCheck} title="Prescription Verification" desc="Validate digital prescription authenticity before dispensing" />
-      <Card>
-        <div className="flex gap-2">
-          <input className="mv-input mv-focusable mv-font-mono" value={rxid} onChange={(e) => setRxid(e.target.value)} />
-          <button className="mv-btn mv-btn-primary" onClick={() => setVerified(true)}><Fingerprint size={14} /> Verify Authenticity</button>
-        </div>
-        {verified && (
-          <div className="mt-4 space-y-2">
-            <div className="mv-chip green"><Check size={11} /> Digital signature valid — issued by Dr. Lena Cross</div>
-            <div className="mv-chip teal"><Lock size={11} /> Hash chain intact — no tampering detected</div>
-            <div className="grid grid-cols-2 gap-3 mt-3 text-sm">
-              <div><span style={{ color: "var(--text-faint)" }}>Medication:</span> Atorvastatin 20mg</div>
-              <div><span style={{ color: "var(--text-faint)" }}>Patient:</span> From API</div>
-              <div><span style={{ color: "var(--text-faint)" }}>Issued:</span> 12 Jun 2026</div>
-              <div><span style={{ color: "var(--text-faint)" }}>Refills left:</span> 2</div>
-            </div>
-          </div>
-        )}
-      </Card>
-    </div>
-  );
-};
-
-const DispenseView = () => {
-  const [done, setDone] = useState(false);
-  return (
-    <div className="space-y-4">
-      <SectionHeader icon={PackageSearch} title="Dispensing Interface" desc="Log dispensed medication against verified prescription" />
-      <Card className="space-y-3">
-        <div className="grid grid-cols-2 gap-3">
-          <div><label className="text-xs font-semibold" style={{ color: "var(--text-faint)" }}>PRESCRIPTION</label><input className="mv-input mv-focusable mt-1 mv-font-mono" defaultValue="RX-99281" /></div>
-          <div><label className="text-xs font-semibold" style={{ color: "var(--text-faint)" }}>QUANTITY DISPENSED</label><input className="mv-input mv-focusable mt-1" defaultValue="30 tablets" /></div>
-        </div>
-        <div className="flex justify-end">
-          <button className="mv-btn mv-btn-primary" onClick={() => setDone(true)}><PackageSearch size={14} /> Confirm Dispense</button>
-        </div>
-        {done && <div className="mv-chip green"><Check size={11} /> Dispensing logged to immutable audit ledger</div>}
-      </Card>
-    </div>
-  );
-};
+function PharmacyAction({ dispensing }) {
+  const [payload, setPayload] = useState("");
+  const [verified, setVerified] = useState(null);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(dispense) {
+    setBusy(true);
+    setMessage("");
+    try {
+      const path = dispense ? "/pharmacy/" + verified.prescription_id + "/dispense" : "/pharmacy/verify-qr";
+      const { data } = await api.post(path, { qr_payload: payload.trim() });
+      if (dispense) {
+        setVerified(null);
+        setPayload("");
+        setMessage(data.message || data.status);
+      } else {
+        setVerified(data.verified ? data : null);
+        setMessage(data.verified ? "Signature verified. Status: " + data.status : "Verification failed.");
+      }
+    } catch (error) {
+      setVerified(null);
+      const detail = error.response?.data?.detail;
+      setMessage(typeof detail === "string" ? detail : "Could not complete this action. Check the signed QR payload.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <Card>
+    <h2>{dispensing ? "Dispensing Interface" : "Verify Prescription"}</h2>
+    <textarea className="mv-input" placeholder="Paste signed QR payload" disabled={busy} value={payload}
+      onChange={e => { setPayload(e.target.value); setVerified(null); setMessage(""); }} />
+    <button className="mv-btn mv-btn-primary" disabled={busy || !payload.trim()} onClick={() => submit(false)}>Verify Authenticity</button>
+    <p role="status">{message}</p>
+    {verified?.items?.map((item, i) => <p key={i}>{item.medicine_name} {item.dosage}</p>)}
+    {dispensing && verified?.status === "ACTIVE" &&
+      <button className="mv-btn mv-btn-primary" disabled={busy} onClick={() => submit(true)}>Confirm Dispense</button>}
+  </Card>;
+}
+const VerifyView = () => <PharmacyAction dispensing={false} />;
+const DispenseView = () => <PharmacyAction dispensing />;
 
 const InteractionsView = () => {
-  const KNOWN = [
-    { pair: "Metformin + Atorvastatin", risk: "Low", note: "No clinically significant interaction observed." },
-    { pair: "Ibuprofen + Losartan", risk: "Moderate", note: "May reduce antihypertensive effect; monitor BP." },
-    { pair: "Amoxicillin + Warfarin", risk: "High", note: "Increases bleeding risk — alternative antibiotic advised." },
-    { pair: "Aspirin + Warfarin", risk: "High", note: "Concurrent use significantly increases bleeding risk." },
-    { pair: "Atorvastatin + Clarithromycin", risk: "Moderate", note: "CYP3A4 inhibition increases statin exposure; consider dose reduction." },
-  ];
-  return (
-    <div className="space-y-4">
-      <SectionHeader icon={AlertTriangle} title="Drug Interaction Reference" desc="Known interactions — full check runs server-side at prescription creation" />
-      <div className="space-y-3">
-        {KNOWN.map((d, i) => (
-          <Card key={i} className="flex items-center justify-between">
-            <div><h4 className="font-semibold text-sm">{d.pair}</h4><p className="text-xs mt-1" style={{ color: "var(--text-dim)" }}>{d.note}</p></div>
-            <Pill_ tone={RiskTone(d.risk)}>{d.risk} Risk</Pill_>
-          </Card>
-        ))}
-      </div>
-    </div>
+  const { data, loading, error, mutate } = useApi(
+    () => api.get("/pharmacy/interaction-rules").then(response => response.data), []
   );
+  const [first, setFirst] = useState("");
+  const [second, setSecond] = useState("");
+  const rules = data || [];
+  const names = [...new Set(rules.flatMap(rule => [rule.a, rule.b]))].sort();
+  const match = rules.find(rule =>
+    (rule.a === first && rule.b === second) || (rule.b === first && rule.a === second)
+  );
+  return <Card>
+    <SectionHeader icon={AlertTriangle} title="Interaction checker"
+      desc="Limited demo dataset for classroom use only. Never use this result for treatment decisions." />
+    {loading ? <p>Loading demo rules...</p> : error || !names.length ?
+      <button className="mv-btn mv-btn-ghost" onClick={mutate}>Rules unavailable. Retry</button> :
+      <div className="grid gap-4 sm:grid-cols-2">
+        <label>First medicine
+          <select className="mv-input" value={first} onChange={e => setFirst(e.target.value)}>
+            <option value="">Select medicine</option>
+            {names.map(name => <option key={name} disabled={name === second}>{name}</option>)}
+          </select>
+        </label>
+        <label>Second medicine
+          <select className="mv-input" value={second} onChange={e => setSecond(e.target.value)}>
+            <option value="">Select medicine</option>
+            {names.map(name => <option key={name} disabled={name === first}>{name}</option>)}
+          </select>
+        </label>
+      </div>}
+    {!loading && !error && first && second && <p role="status" className="mt-4">
+      {match ? "Demo interaction flagged. Dataset severity: " + match.severity :
+        "Unassessed pair. The demo contains no rule for this combination. Safety is unknown."}
+    </p>}
+  </Card>;
 };
 
-/* ---------------------------------------------------------------------- */
-/* INSURANCE VIEWS                                                       */
-/* ---------------------------------------------------------------------- */
-
 const InsuranceOverview = ({ currentUser }) => {
-  const { data, loading } = useApi(() => insuranceService.getClaims(), [currentUser?.user_id]);
+  const { data, loading, error, mutate } = useApi(() => insuranceService.getClaims(), [currentUser?.user_id]);
   const claims = Array.isArray(data) ? data : [];
+  if(error) return <Card>Claims unavailable.</Card>;
   const pending = claims.filter(c => c.status === "PENDING").length;
   const approved = claims.filter(c => c.status === "APPROVED").length;
   const rejected = claims.filter(c => c.status === "REJECTED").length;
@@ -2148,7 +2049,7 @@ const InsuranceOverview = ({ currentUser }) => {
 };
 
 const ClaimsView = ({ currentUser }) => {
-  const { data, loading } = useApi(() => insuranceService.getClaims(), [currentUser?.user_id]);
+  const { data, loading, error, mutate } = useApi(() => insuranceService.getClaims(), [currentUser?.user_id]);
   const claims = Array.isArray(data) ? data : [];
   const [updating, setUpdating] = useState({});
   const statusTone = s => s === "APPROVED" ? "green" : s === "REJECTED" ? "red" : "amber";
@@ -2157,7 +2058,7 @@ const ClaimsView = ({ currentUser }) => {
     setUpdating(u => ({ ...u, [claimId]: true }));
     try {
       await insuranceService.updateClaimStatus(claimId, status);
-      window.location.reload();
+      await mutate();
     } catch (e) {
       alert(e?.response?.data?.detail || "Update failed");
       setUpdating(u => ({ ...u, [claimId]: false }));
@@ -2166,13 +2067,13 @@ const ClaimsView = ({ currentUser }) => {
 
   return (
     <div className="space-y-4">
-      <SectionHeader icon={FileText} title="Claims Review" desc="Insurance claims awaiting verification" />
+      <SectionHeader icon={FileText} title="Claims Review" desc="Insurance claims awaiting verification" />{error && <p>Claims unavailable.</p>}
       <Card>
         <table className="mv-table">
           <thead><tr><th>Claim ID</th><th>Resource</th><th>Amount</th><th>Status</th><th>Date</th><th>Actions</th></tr></thead>
           <tbody>
             {loading && <Loading />}
-            {!loading && claims.length === 0 && <Empty msg="No claims found." />}
+            {!loading && !error && claims.length === 0 && <Empty msg="No claims found." />}
             {claims.map(c => (
               <tr key={c.claim_id}>
                 <td className="mv-font-mono text-xs">{c.claim_id.slice(0, 8)}…</td>
@@ -2199,32 +2100,19 @@ const ClaimsView = ({ currentUser }) => {
   );
 };
 
-const AnomaliesView = ({ currentUser }) => {
-  const { data, loading } = useApi(() => fraudService.getAlerts(currentUser?.user_id), [currentUser?.user_id]);
-  const alerts = data?.alerts || [];
-  const sevTone = s => s === "SEVERE" ? "red" : s === "MODERATE" ? "amber" : "green";
-  return (
-    <div className="space-y-4">
-      <SectionHeader icon={Radar} title="Insurance Anomaly Detection" desc="Fraud alerts visible via patient consent" />
-      {loading && <Card><p className="text-center py-8 text-gray-400">Loading...</p></Card>}
-      {!loading && alerts.length === 0 && <Card><p className="text-center py-8 text-gray-400">No anomalies detected or no consent granted.</p></Card>}
-      <div className="space-y-3">
-        {alerts.map(f => (
-          <Card key={f.alert_id} className="flex items-start gap-3">
-            <div className="mv-glass p-2.5 rounded-xl" style={{ color: f.severity === "SEVERE" ? "var(--red)" : "var(--amber)" }}><AlertOctagon size={17} /></div>
-            <div className="flex-1">
-              <div className="flex items-center justify-between flex-wrap gap-1">
-                <h4 className="font-semibold text-sm">{f.category?.replace(/_/g, " ")}</h4>
-                <span className="text-xs" style={{ color: "var(--text-faint)" }}>{new Date(f.detected_at).toLocaleString()}</span>
-              </div>
-              <p className="text-sm mt-1" style={{ color: "var(--text-dim)" }}>{f.description}</p>
-              <Pill_ tone={sevTone(f.severity)}>{f.severity}</Pill_>
-            </div>
-          </Card>
-        ))}
-      </div>
-    </div>
-  );
+const AnomaliesView = () => {
+  const {data,loading,error}=useApi(()=>insuranceService.getClaims(),[]);
+  const groups=new Map();
+  for(const claim of data || []){
+    const key=[claim.patient_id,claim.resource_type,claim.resource_id].join(":");
+    groups.set(key,[...(groups.get(key)||[]),claim]);
+  }
+  const repeats=[...groups.values()].filter(rows=>rows.length>1);
+  return <Card><h2>Repeated claim references</h2>
+    <p>Checks only your claims for repeated records. Patient fraud alerts are restricted. A repeat alone does not establish fraud.</p>
+    {error ? <p>Claims unavailable.</p> : loading ? <p>Loading…</p> : repeats.length===0 ? <p>No repeated records found.</p> :
+      repeats.map(rows=><p key={rows[0].claim_id}>{rows[0].resource_type} · {rows.length} claims · {rows.map(r=>r.claim_id.slice(0,8)).join(", ")}</p>)}
+  </Card>;
 };
 
 /* ---------------------------------------------------------------------- */
@@ -2250,7 +2138,7 @@ const AdminOverview = () => {
       const data = await adminService.getPendingVerifications();
       setPendingUsers(data || []);
     } catch (err) {
-      console.error(err);
+      alert("Could not load local records. Refresh to retry.");
     } finally {
       setLoading(false);
     }
@@ -2273,7 +2161,7 @@ const AdminOverview = () => {
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5"><p>Sample metrics and trends. License requests and ledger entries use local data.</p>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard icon={Users} label="Active Users" value="2,481" tone="teal" />
         <StatCard icon={ShieldCheck} label="System Uptime" value="99.98%" tone="green" />
@@ -2285,7 +2173,7 @@ const AdminOverview = () => {
         <h4 className="font-semibold text-sm mb-3">Pending License Verifications</h4>
         {loading ? <div className="p-4 text-center text-sm text-gray-500">Loading pending verifications...</div> :
           <table className="mv-table">
-            <thead><tr><th>User ID</th><th>Email</th><th>Role</th><th>License / Hospital</th><th>Actions</th></tr></thead>
+            <thead><tr><th>User ID</th><th>Email</th><th>Role</th><th>Applicant</th><th>Actions</th></tr></thead>
             <tbody>
               {pendingUsers.map(u => (
                 <tr key={u.user_id}>
@@ -2293,8 +2181,8 @@ const AdminOverview = () => {
                   <td>{u.email}</td>
                   <td>{u.role}</td>
                   <td className="text-xs text-gray-500">
-                    <div>Lic: {u.license_number}</div>
-                    <div>{u.hospital_name || u.pharmacy_name || u.insurance_company_name}</div>
+                    <div>{u.full_name}</div>
+                    <div>Verify credentials separately before approval.</div>
                   </td>
                   <td>
                     <div className="flex gap-2">
@@ -2331,24 +2219,12 @@ const AdminOverview = () => {
 };
 
 const AICenterView = ({ currentUser }) => {
-  const { data: fraudData, loading: fraudLoading } = useApi(() => {
-    // For admin users, try to get system-wide fraud data
-    // For now, use a demo patient ID to show functionality
-    return fraudService.getAlerts("patient_demo");
-  }, []);
-
-  const alerts = fraudData?.alerts || [];
-
-  // Convert live fraud data to chart format
-  const fraudHeatLive = [
-    { region: "Doctor Shopping", score: alerts.filter(a => a.alert_type === "doctor_shopping").length * 10 },
-    { region: "Prescription Tampering", score: alerts.filter(a => a.alert_type === "prescription_tampering").length * 15 },
-    { region: "Break-Glass Abuse", score: alerts.filter(a => a.alert_type === "break_glass_abuse").length * 20 }
-  ];
-
+  const {data:fraudData,loading:fraudLoading,error:fraudError}=useApi(()=>api.get("/fraud/alerts").then(r=>r.data),[]);
+  const alerts=fraudData?.alerts || [];
+  const fraudHeatLive=[...new Set(alerts.map(a=>a.category))].map(region=>({region,score:alerts.filter(a=>a.category===region).length}));
   const fraudAlertsLive = alerts.slice(0, 2).map((alert, i) => ({
     id: alert.alert_id,
-    title: `${alert.alert_type.replace(/_/g, ' ')} detected`,
+    title: `${alert.category.replace(/_/g, ' ')} detected`,
     level: alert.severity === "SEVERE" ? "High" : alert.severity === "MODERATE" ? "Medium" : "Low"
   }));
 
@@ -2387,8 +2263,8 @@ const AICenterView = ({ currentUser }) => {
       </Card>
 
       <Card>
-        <div className="flex items-center gap-2 mb-3"><Radar size={16} style={{ color: "var(--red)" }} /><h4 className="font-semibold text-sm">Fraud Detection Engine</h4></div>
-        {fraudLoading ? (
+        <div className="flex items-center gap-2 mb-3"><Radar size={16} style={{ color: "var(--red)" }} /><h4 className="font-semibold text-sm">Alert counts · latest page</h4></div>
+        {fraudError ? <p>Alerts unavailable.</p> : fraudLoading ? (
           <p className="text-center py-4 text-gray-400">Loading fraud data...</p>
         ) : (
           <>
@@ -2430,10 +2306,20 @@ const AICenterView = ({ currentUser }) => {
 };
 
 const SecurityCenterView = () => {
+  const [exercise, setExercise] = useState("");
+  const runExercise = async () => {
+    setExercise("Running");
+    try {
+      await runRotationExercise();
+      setExercise("Verified the migrated sample and a new sample with the second temporary key.");
+    } catch {
+      setExercise("Verification failed. Check browser support for Web Crypto.");
+    }
+  };
   const pieData = [{ name: "Encrypted", value: 100 }];
   return (
     <div className="space-y-5">
-      <SectionHeader icon={Shield} title="Security Center" desc="Encryption, identity, and threat posture across CryptCare" />
+      <SectionHeader icon={Shield} title="Security Center" desc="Illustrative security metrics only. No live infrastructure monitoring." />
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard icon={Lock} label="Encryption" value="AES-256" sub="End-to-end" tone="teal" />
         <StatCard icon={FileSignature} label="Signature Verification" value="100%" sub="All RX cryptographically signed" tone="blue" />
@@ -2468,10 +2354,10 @@ const SecurityCenterView = () => {
       </div>
       <Card className="flex items-center justify-between">
         <div>
-          <h4 className="font-semibold text-sm">Master Key Rotation</h4>
-          <p className="text-xs mt-1" style={{ color: "var(--text-dim)" }}>Generate and activate a new AES-256-GCM key version.</p>
+          <h4 className="font-semibold text-sm">Key rotation exercise</h4>
+          <p className="text-xs mt-1" style={{ color: "var(--text-dim)" }}>Temporary browser keys and sample data only. Vault key rotation is disabled.</p><p role="status" className="text-xs">{exercise}</p>
         </div>
-        <button className="mv-btn mv-btn-danger" onClick={() => alert("Master Key Rotated: v2 active")}><KeyRound size={14} /> Rotate Master Key</button>
+        <button className="mv-btn mv-btn-primary" disabled={exercise === "Running"} onClick={runExercise}><KeyRound size={14} /> Run sample rotation</button>
       </Card>
       <Card>
         <h4 className="font-semibold text-sm mb-3">Compliance Indicators</h4>
@@ -2493,7 +2379,7 @@ const AuditView = () => {
         const data = await auditService.getLogs(0, 100);
         setLogs(data || []);
       } catch (err) {
-        console.error(err);
+        alert("Could not load local records. Refresh to retry.");
       } finally {
         setLoading(false);
       }
@@ -2511,9 +2397,9 @@ const AuditView = () => {
               <thead><tr><th>Time</th><th>User ID</th><th>Action</th><th>Resource Type</th><th>Resource ID</th><th>Reason</th><th>IP Address</th></tr></thead>
               <tbody>
                 {logs.map(log => (
-                  <tr key={log.id}>
-                    <td className="text-xs whitespace-nowrap">{new Date(log.timestamp).toLocaleString()}</td>
-                    <td className="text-xs mv-font-mono" title={log.user_id}>{log.user_id.slice(0, 8)}...</td>
+                  <tr key={log.log_id}>
+                    <td className="text-xs whitespace-nowrap">{new Date(log.accessed_at).toLocaleString()}</td>
+                    <td className="text-xs mv-font-mono" title={log.user_id}>{log.user_id?.slice(0, 8) || "System"}...</td>
                     <td><Pill_ tone={log.action.includes("CREATE") || log.action.includes("WRITE") ? "green" : log.action.includes("READ") ? "blue" : "amber"}>{log.action}</Pill_></td>
                     <td className="text-xs">{log.resource_type || "-"}</td>
                     <td className="text-xs mv-font-mono" title={log.resource_id}>{log.resource_id ? log.resource_id.slice(0, 8) + "..." : "-"}</td>
@@ -2533,67 +2419,13 @@ const AuditView = () => {
 
 const COLORS = ["#0FB6AA", "#2F6FE0", "#F2A93B", "#E5484D"];
 const AnalyticsView = () => {
-  const { data: auditStats, loading } = useApi(() => auditService.getStats(), []);
-
-  // Create chart data from audit stats or use defaults
-  const chartData = loading ? [] : [
-    { m: "Jan", rx: 150, access: 320, fraud: 2 },
-    { m: "Feb", rx: 220, access: 450, fraud: 1 },
-    { m: "Mar", rx: 280, access: 510, fraud: 3 },
-    { m: "Apr", rx: 350, access: 680, fraud: 1 },
-    { m: "May", rx: 410, access: 820, fraud: 4 },
-    { m: "Jun", rx: 520, access: 950, fraud: 2 }
-  ];
-
-  const pieRx = [
-    { name: "Active", value: 58 },
-    { name: "Completed", value: 32 },
-    { name: "Expired", value: 10 }
-  ];
-
-  return (
-    <div className="space-y-5">
-      <SectionHeader icon={BarChart3} title="Analytics Dashboard" desc="Prescription, access, fraud and AI insight metrics" />
-      {loading ? (
-        <Card><p className="text-center py-8 text-gray-400">Loading analytics...</p></Card>
-      ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <Card className="lg:col-span-2" style={{ height: 300 }}>
-            <h4 className="font-semibold text-sm mb-2">Prescriptions vs Access Events</h4>
-            <ResponsiveContainer width="100%" height="90%">
-              <LineChart data={chartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-                <XAxis dataKey="m" stroke="var(--text-faint)" fontSize={11} />
-                <YAxis stroke="var(--text-faint)" fontSize={11} />
-                <Tooltip contentStyle={{ background: "var(--panel-solid)", border: "1px solid var(--border)", borderRadius: 10, fontSize: 12 }} />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Line type="monotone" dataKey="rx" stroke="#2F6FE0" strokeWidth={2} name="Prescriptions" />
-                <Line type="monotone" dataKey="access" stroke="#0FB6AA" strokeWidth={2} name="Access Events" />
-                <Line type="monotone" dataKey="fraud" stroke="#E5484D" strokeWidth={2} name="Fraud Flags" />
-              </LineChart>
-            </ResponsiveContainer>
-          </Card>
-          <Card style={{ height: 300 }}>
-            <h4 className="font-semibold text-sm mb-2">Prescription Status Mix</h4>
-            <ResponsiveContainer width="100%" height="85%">
-              <PieChart>
-                <Pie data={pieRx} dataKey="value" innerRadius={45} outerRadius={75} paddingAngle={3}>
-                  {pieRx.map((p, i) => <Cell key={i} fill={COLORS[i]} />)}
-                </Pie>
-                <Tooltip contentStyle={{ background: "var(--panel-solid)", border: "1px solid var(--border)", borderRadius: 10, fontSize: 12 }} />
-              </PieChart>
-            </ResponsiveContainer>
-          </Card>
-        </div>
-      )}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard icon={TrendingUp} label="MoM Growth" value="+10.4%" tone="teal" />
-        <StatCard icon={Users} label="Patient Engagement" value="74%" tone="blue" />
-        <StatCard icon={ShieldAlert} label="Fraud Rate" value="0.8%" tone="red" />
-        <StatCard icon={Sparkles} label="AI Flags Resolved" value="92%" tone="green" />
-      </div>
-    </div>
-  );
+  const {data,loading,error}=useApi(()=>auditService.getStats(),[]);
+  return <Card><h2>Local audit activity</h2>
+    {error ? <p>Statistics unavailable.</p> : loading ? <p>Loading…</p> : <>
+    <p>Total events · {data?.total_logs}</p>
+    <table className="mv-table"><thead><tr><th>Action</th><th>Events</th></tr></thead>
+    <tbody>{Object.entries(data?.action_counts||{}).map(([k,v])=><tr key={k}><td>{k}</td><td>{v}</td></tr>)}</tbody></table></>}
+  </Card>;
 };
 
 const UsersView = () => {
@@ -2602,8 +2434,7 @@ const UsersView = () => {
 
   return (
     <div className="space-y-4">
-      <SectionHeader icon={Users} title="User Management" desc="Role-based account administration"
-        action={<button className="mv-btn mv-btn-primary"><Plus size={14} /> Add User</button>} />
+      <SectionHeader icon={Users} title="User Management" desc="Read-only directory. Use registration to add a user." />
       <Card>
         {loading ? (
           <p className="text-center py-8 text-gray-400">Loading users...</p>
@@ -2619,7 +2450,7 @@ const UsersView = () => {
                   <td className="text-sm" style={{ color: "var(--text-dim)" }}>{u.email}</td>
                   <td><Pill_ tone="blue">{u.role}</Pill_></td>
                   <td><Pill_ tone={u.status === "ACTIVE" ? "green" : "amber"}>{u.status}</Pill_></td>
-                  <td><button><MoreHorizontal size={15} style={{ color: "var(--text-faint)" }} /></button></td>
+                  <td>Read only</td>
                 </tr>
               ))}
             </tbody>
@@ -2719,7 +2550,7 @@ const VitalsHistoryView = ({ currentUser }) => {
             <tbody>
               {vitals.map((v, i) => (
                 <tr key={i}>
-                  <td className="text-xs">{new Date(v.recorded_at).toLocaleString()}</td>
+                  <td className="text-xs">{new Date(/(Z|[+-]\d\d:\d\d)$/.test(v.recorded_at) ? v.recorded_at : v.recorded_at+"Z").toLocaleString()}</td>
                   <td className="font-medium">{v.heart_rate_bpm} bpm</td>
                   <td>{v.blood_pressure_systolic}/{v.blood_pressure_diastolic}</td>
                   <td>{v.temperature_celsius}°C</td>
@@ -2750,33 +2581,48 @@ const VitalsManagementView = ({ currentUser }) => {
   const [spo2, setSpo2] = useState("");
   const [notes, setNotes] = useState("");
 
-  useEffect(() => {
-    nursingService.getNursePatients().then(data => {
-      setPatients(data || []);
-      if (data && data.length > 0) {
-        setPatientId(data[0].patient_id);
-      }
-    }).catch(err => console.error(err));
-  }, []);
+  const [notice, setNotice] = useState("");
+  const loadPatients = async () => {
+    try {
+      const rows = await nursingService.getNursePatients();
+      const eligible = rows.filter(p => p.assignments.some(a =>
+        ["vitals", "all"].includes(a.resource_type) && ["WRITE", "BOTH"].includes(a.permission)
+      ));
+      setPatients(eligible);
+      setNotice(eligible.length ? "" : "No approved vitals write assignments.");
+    } catch {
+      setNotice("Could not load assignments.");
+    }
+  };
+  useEffect(() => { loadPatients(); }, []);
+  const clearForm = () => {
+    setHr(""); setBpSys(""); setBpDia(""); setTemp(""); setSpo2(""); setNotes(""); setSaved(false);
+  };
 
   const handleRecord = async () => {
-    setLoading(true);
     setSaved(false);
+    const values = [hr, bpSys, bpDia, temp, spo2].map(value => value.trim() ? Number(value) : null);
+    if (!values.some(v => v !== null) || values.some(v => v !== null && !Number.isFinite(v))) {
+      setNotice("Enter at least one numeric measurement.");
+      return;
+    }
+    setNotice("");
+    setLoading(true);
     try {
-      await api.post('/nursing/vitals', {
+      await api.post("/nursing/vitals", {
         patient_id: patientId,
-        heart_rate_bpm: parseInt(hr) || null,
-        blood_pressure_systolic: parseInt(bpSys) || null,
-        blood_pressure_diastolic: parseInt(bpDia) || null,
-        temperature_celsius: parseFloat(temp) || null,
-        spo2_percentage: parseInt(spo2) || null,
-        clinical_notes: notes
+        heart_rate_bpm: values[0],
+        blood_pressure_systolic: values[1],
+        blood_pressure_diastolic: values[2],
+        temperature_celsius: values[3],
+        spo2_percent: values[4],
+        notes: notes.trim()
       });
+      clearForm();
       setSaved(true);
-      setHr(""); setBpSys(""); setBpDia(""); setTemp(""); setSpo2(""); setNotes("");
     } catch (err) {
-      console.error(err);
-      alert("Error recording vitals. Did you request consent from the patient first?");
+      const detail = err.response?.data?.detail;
+      setNotice(typeof detail === "string" ? detail : detail?.[0]?.msg || "Could not save vitals.");
     } finally {
       setLoading(false);
     }
@@ -2786,9 +2632,12 @@ const VitalsManagementView = ({ currentUser }) => {
     <div className="space-y-4">
       <SectionHeader icon={HeartPulse} title="Vitals Management" desc="Record patient vital signs (requires vitals:write consent)" />
       <Card className="space-y-3">
+        <button className="mv-btn mv-btn-ghost" disabled={loading} onClick={loadPatients}>Refresh assignments</button>
+        {notice && <p role="status">{notice}</p>}
+        <fieldset disabled={loading} onChange={() => setSaved(false)}>
         <div>
           <label className="text-xs font-semibold" style={{ color: "var(--text-faint)" }}>SELECT PATIENT</label>
-          <select className="mv-input mt-1" value={patientId} onChange={e => setPatientId(e.target.value)}>
+          <select className="mv-input mt-1" value={patientId} onChange={e => { clearForm(); setPatientId(e.target.value); setNotice(""); }}>
             <option value="">Select a patient...</option>
             {patients.map(p => (
               <option key={p.patient_id} value={p.patient_id}>{p.patient_id}</option>
@@ -2804,9 +2653,10 @@ const VitalsManagementView = ({ currentUser }) => {
         </div>
         <div><label className="text-xs font-semibold" style={{ color: "var(--text-faint)" }}>CLINICAL NOTES</label><textarea className="mv-input mt-1" rows={2} placeholder="Observations..." value={notes} onChange={e => setNotes(e.target.value)} /></div>
         <div className="flex justify-end mt-2">
-          <button className="mv-btn mv-btn-primary" onClick={handleRecord} disabled={loading || !patientId}><Check size={14} /> {loading ? "Encrypting..." : "Record Vitals"}</button>
+          <button className="mv-btn mv-btn-primary" onClick={handleRecord} disabled={loading || !patients.some(p => p.patient_id === patientId)}><Check size={14} /> {loading ? "Encrypting..." : "Record Vitals"}</button>
         </div>
-        {saved && <div className="mv-chip green mt-2"><Lock size={11} /> Vitals encrypted and stored successfully</div>}
+        </fieldset>
+        {saved && <div className="mv-chip green mt-2"><Lock size={11} /> Vitals saved</div>}
       </Card>
     </div>
   );
@@ -2843,7 +2693,7 @@ const DoctorCareTeamView = () => {
       await nursingService.assignNurse({
         patient_id: patientId,
         nurse_id: nurseId,
-        resource_type: "ALL",
+        resource_type: "vitals",
         permission: "WRITE"
       });
       await fetchAssignments();
@@ -2944,12 +2794,29 @@ const LabRequestsView = ({ currentUser }) => {
   const [summaryText, setSummaryText] = useState("");
   const [file, setFile] = useState(null);
 
+  const [failed, setFailed] = useState(false);
+  const [patient, setPatient] = useState("");
+  const [notice, setNotice] = useState("");
+  const resetUpload = id => {
+    setUploadingFor(id); setFile(null); setSummaryText(""); setDocType("LAB_SUMMARY");
+  };
+  async function requestAccess(e) {
+    e.preventDefault();
+    setActionLoading(true);
+    try {
+      await consentService.requestConsent({patient_id:patient.trim(),resource_type:"lab_requests",permission:"BOTH"});
+      setNotice("Access requested. Refresh after patient approval.");
+    } catch(err) { setNotice(err.response?.status===409 ? "Access already active or requested. Check patient approval." : "Could not request access. Check the patient profile ID."); }
+    finally {setActionLoading(false);}
+  }
   const fetchRequests = async () => {
+    setLoading(true);
+    setFailed(false);
     try {
       const data = await labService.getRequests();
       setRequests(data || []);
     } catch (err) {
-      console.error(err);
+      setFailed(true); setRequests([]);
     } finally {
       setLoading(false);
     }
@@ -2965,7 +2832,7 @@ const LabRequestsView = ({ currentUser }) => {
       await labService.startRequest(id);
       await fetchRequests();
     } catch (err) {
-      alert("Failed to start processing.");
+      alert("Could not start. Check read and write approval, then refresh.");
     } finally {
       setActionLoading(false);
     }
@@ -2983,7 +2850,7 @@ const LabRequestsView = ({ currentUser }) => {
 
     try {
       await labService.uploadReport(uploadingFor, formData);
-      setUploadingFor(null);
+      setNotice("Report uploaded."); setUploadingFor(null);
       setDocType("LAB_SUMMARY");
       setSummaryText("");
       setFile(null);
@@ -2999,16 +2866,24 @@ const LabRequestsView = ({ currentUser }) => {
     <div className="space-y-4">
       <SectionHeader icon={FlaskConical} title="Lab Requests" desc="Manage patient test requests and upload reports" />
 
+      <Card>
+        <form onSubmit={requestAccess} className="space-y-2">
+          <label>Demo patient profile ID<input className="mv-input" required value={patient} onChange={e=>setPatient(e.target.value)} /></label>
+          <button className="mv-btn mv-btn-primary" disabled={actionLoading || !patient.trim()}>Request lab queue read and write access</button>
+          <button type="button" className="mv-btn mv-btn-ghost" disabled={loading || actionLoading} onClick={()=>{resetUpload(null);setNotice("");fetchRequests();}}>Refresh queue</button>
+        </form>
+        <p role="status">{notice}</p>
+      </Card>
       {uploadingFor && (
         <Card className="mb-4">
           <div className="flex justify-between items-center mb-3">
-            <h4 className="font-semibold text-sm">Upload Report</h4>
-            <button className="text-xs text-gray-500 hover:text-gray-700" onClick={() => setUploadingFor(null)}>Cancel</button>
+            <h4 className="font-semibold text-sm">Upload Report · {requests.find(r=>r.request_id===uploadingFor)?.test_name} · {uploadingFor.slice(0,8)}</h4>
+            <button className="text-xs text-gray-500 hover:text-gray-700" disabled={actionLoading} onClick={() => resetUpload(null)}>Cancel</button>
           </div>
           <form onSubmit={handleUploadSubmit} className="space-y-3">
             <div>
               <label className="text-xs font-semibold text-gray-500">DOCUMENT TYPE</label>
-              <select className="mv-input mt-1" value={docType} onChange={e => setDocType(e.target.value)}>
+              <select className="mv-input mt-1" value={docType} onChange={e => { setDocType(e.target.value); setFile(null); }}>
                 <option value="LAB_SUMMARY">Lab Summary (pdf, txt, csv)</option>
                 <option value="MRI">MRI (dcm, jpg, png)</option>
                 <option value="CT_SCAN">CT Scan (dcm, jpg, png)</option>
@@ -3023,19 +2898,19 @@ const LabRequestsView = ({ currentUser }) => {
             </div>
             <div>
               <label className="text-xs font-semibold text-gray-500">REPORT FILE</label>
-              <input type="file" className="mv-input mt-1" required
+              <input key={docType} type="file" className="mv-input mt-1" required
                 accept={docType === "PDF_REPORT" ? ".pdf" : docType === "LAB_SUMMARY" ? ".pdf,.txt,.csv" : docType === "OTHER" ? "*" : ".dcm,.jpg,.jpeg,.png"}
                 onChange={e => setFile(e.target.files[0])} />
             </div>
             <button type="submit" className="mv-btn mv-btn-primary w-full mt-2" disabled={actionLoading}>
-              {actionLoading ? "Encrypting & Uploading..." : "Submit & Encrypt"}
+              {actionLoading ? "Uploading..." : "Submit report"}
             </button>
           </form>
         </Card>
       )}
 
       <Card>
-        {loading ? <div className="p-4 text-center text-sm text-gray-500">Loading requests...</div> :
+        {failed ? <p role="alert">Could not load requests. Refresh queue to retry.</p> : loading ? <div className="p-4 text-center text-sm text-gray-500">Loading requests...</div> :
           <table className="mv-table">
             <thead><tr><th>Request ID</th><th>Patient ID</th><th>Test Type</th><th>Status</th><th>Actions</th></tr></thead>
             <tbody>
@@ -3043,7 +2918,7 @@ const LabRequestsView = ({ currentUser }) => {
                 <tr key={r.request_id}>
                   <td className="text-xs mv-font-mono" title={r.request_id}>{r.request_id.slice(0, 8)}...</td>
                   <td className="text-xs mv-font-mono" title={r.patient_id}>{r.patient_id.slice(0, 8)}...</td>
-                  <td>{r.test_type}</td>
+                  <td>{r.test_name}</td>
                   <td>
                     <Pill_ tone={r.status === "REQUESTED" ? "blue" : r.status === "IN_PROGRESS" ? "amber" : "green"}>
                       {r.status}
@@ -3051,12 +2926,12 @@ const LabRequestsView = ({ currentUser }) => {
                   </td>
                   <td>
                     {r.status === "REQUESTED" && (
-                      <button className="mv-btn mv-btn-primary text-xs py-1 px-2" disabled={actionLoading} onClick={() => handleStart(r.request_id)}>
+                      <button className="mv-btn mv-btn-primary text-xs py-1 px-2" disabled={actionLoading || !!uploadingFor} onClick={() => handleStart(r.request_id)}>
                         Start Processing
                       </button>
                     )}
-                    {r.status === "IN_PROGRESS" && r.assigned_lab_user_id === currentUser.user_id && (
-                      <button className="mv-btn mv-btn-primary text-xs py-1 px-2" disabled={actionLoading} onClick={() => setUploadingFor(r.request_id)}>
+                    {r.status === "IN_PROGRESS" && r.assigned_to_me && (
+                      <button className="mv-btn mv-btn-primary text-xs py-1 px-2" disabled={actionLoading || !!uploadingFor} onClick={() => resetUpload(r.request_id)}>
                         Upload Report
                       </button>
                     )}
@@ -3097,7 +2972,7 @@ const BloodInventoryView = () => {
       const data = await bloodBankService.getInventory();
       setInventory(data || []);
     } catch (err) {
-      console.error(err);
+      alert("Could not load local records. Refresh to retry.");
     } finally {
       setLoading(false);
     }
@@ -3177,7 +3052,7 @@ const BloodInventoryView = () => {
                 <tr key={i}>
                   <td className="font-semibold text-red-500">{inv.blood_group}</td>
                   <td>{inv.component}</td>
-                  <td><Pill_ tone="green">{inv.available_units} units</Pill_></td>
+                  <td><Pill_ tone="green">{inv.available_units} {inv.available_units===1?"unit":"units"}</Pill_></td>
                 </tr>
               ))}
               {inventory.length === 0 && <tr><td colSpan="3" className="text-center py-6 text-gray-500">Inventory is empty.</td></tr>}
@@ -3202,7 +3077,7 @@ const PatientBloodRequestsView = ({ currentUser }) => {
   const fetchRequests = async () => {
     try {
       const data = await bloodBankService.getRequests();
-      setRequests(data.filter(r => r.patient_id === currentUser?.user_id));
+      setRequests(data || []); // API scopes patient requests to the signed-in profile.
     } catch (err) {
       console.error(err);
     } finally {
@@ -3250,7 +3125,7 @@ const PatientBloodRequestsView = ({ currentUser }) => {
           <div>
             <label className="text-xs font-semibold text-gray-500">COMPONENT</label>
             <select className="mv-input mt-1" value={component} onChange={e => setComponent(e.target.value)}>
-              {["WHOLE_BLOOD", "RED_CELLS", "PLATELETS", "PLASMA"].map(c => <option key={c} value={c}>{c.replace("_", " ")}</option>)}
+              {["WHOLE_BLOOD", "PACKED_RBC", "PLATELETS", "PLASMA"].map(c => <option key={c} value={c}>{c.replace("_", " ")}</option>)}
             </select>
           </div>
           <div>
@@ -3413,7 +3288,7 @@ const BloodRequestsView = () => {
       const data = await bloodBankService.getRequests();
       setRequests(data || []);
     } catch (err) {
-      console.error(err);
+      alert("Could not load local records. Refresh to retry.");
     } finally {
       setLoading(false);
     }
@@ -3437,11 +3312,11 @@ const BloodRequestsView = () => {
 
   const handleRejectSubmit = async (e, broadcast = false) => {
     e.preventDefault();
-    if (!rejectReason) return;
+    if (!broadcast && (rejectReason.trim().length < 5 || rejectReason.length>500)) return alert("Enter a reason of 5–500 characters.");
     setActionLoading(true);
     try {
       if (broadcast) {
-        await bloodBankService.rejectAndBroadcastRequest(rejectingFor, rejectReason);
+        await bloodBankService.rejectAndBroadcastRequest(rejectingFor);
       } else {
         await bloodBankService.rejectRequest(rejectingFor, rejectReason);
       }
@@ -3472,7 +3347,7 @@ const BloodRequestsView = () => {
             </div>
             <div className="flex flex-col sm:flex-row gap-2 mt-2">
               <button type="button" onClick={(e) => handleRejectSubmit(e, false)} className="mv-btn mv-btn-danger flex-1" disabled={actionLoading}>Confirm Rejection</button>
-              <button type="button" onClick={(e) => handleRejectSubmit(e, true)} className="mv-btn flex-1" style={{ background: "rgba(229,72,77,0.9)", color: "#fff" }} disabled={actionLoading}>Reject & Broadcast Shortage</button>
+              <button type="button" onClick={(e) => handleRejectSubmit(e, true)} className="mv-btn flex-1" style={{ background: "rgba(229,72,77,0.9)", color: "#fff" }} disabled={actionLoading}>Reject & request shortage alert (15-minute cooldown)</button>
             </div>
           </form>
         </Card>
@@ -3488,8 +3363,8 @@ const BloodRequestsView = () => {
                   <td className="text-xs mv-font-mono" title={r.request_id}>{r.request_id.slice(0, 6)}...</td>
                   <td className="text-xs mv-font-mono">{r.patient_id.slice(0, 6)}...</td>
                   <td className="font-semibold text-red-500">{r.blood_group}</td>
-                  <td>{r.component_type}</td>
-                  <td>{r.units_requested}</td>
+                  <td>{r.component}</td>
+                  <td>{r.units_needed}</td>
                   <td>
                     <Pill_ tone={r.status === "PENDING" ? "amber" : r.status === "FULFILLED" ? "green" : "red"}>{r.status}</Pill_>
                   </td>
@@ -3497,7 +3372,7 @@ const BloodRequestsView = () => {
                     {r.status === "PENDING" && (
                       <div className="flex gap-2">
                         <button className="mv-btn mv-btn-primary text-xs py-1 px-2" disabled={actionLoading} onClick={() => handleFulfill(r.request_id)}>Fulfill</button>
-                        <button className="mv-btn mv-btn-danger text-xs py-1 px-2" disabled={actionLoading} onClick={() => setRejectingFor(r.request_id)}>Reject</button>
+                        <button className="mv-btn mv-btn-danger text-xs py-1 px-2" disabled={actionLoading} onClick={() => {setRejectReason("");setRejectingFor(r.request_id)}}>Reject</button>
                       </div>
                     )}
                   </td>
@@ -3530,7 +3405,7 @@ const HospitalAdminOverview = ({ currentUser }) => {
         setStaff(staffRes);
         setNetwork(netRes);
       } catch (err) {
-        console.error(err);
+        alert("Could not load local records. Refresh to retry.");
       } finally {
         setLoading(false);
       }
@@ -3590,8 +3465,14 @@ const HospitalAdminOverview = ({ currentUser }) => {
 
 const AppointmentsView = ({ currentUser }) => {
   const { data: appointmentData, loading, mutate } = useApi(() => appointmentService.getAppointments(), []);
-  const { data: statsData } = useApi(() => appointmentService.getAppointmentStats(), []);
+  const { data: statsData, mutate: refreshStats } = useApi(() => appointmentService.getAppointmentStats(), []);
+  const [bookingError, setBookingError] = useState("");
+  const { data: doctors, error: doctorError, loading: findingDoctors } = useApi(
+    () => currentUser.role === "PATIENT" ? api.get("/appointments/doctors").then(r => r.data) : Promise.resolve([]),
+    [currentUser.role]
+  );
 
+  const [selected, setSelected] = useState(null);
   const appointments = appointmentData?.appointments || [];
   const stats = statsData || {};
 
@@ -3611,6 +3492,7 @@ const AppointmentsView = ({ currentUser }) => {
 
   const handleCreate = async (e) => {
     e.preventDefault();
+    setBookingError("");
     setCreating(true);
     try {
       const appointmentData = {
@@ -3625,6 +3507,7 @@ const AppointmentsView = ({ currentUser }) => {
       }
 
       await appointmentService.createAppointment(appointmentData);
+      refreshStats();
       mutate();
       setShowCreate(false);
       setForm({
@@ -3639,7 +3522,8 @@ const AppointmentsView = ({ currentUser }) => {
         is_virtual: false
       });
     } catch (err) {
-      console.error("Failed to create appointment:", err);
+      const detail = err.response?.data?.detail;
+      setBookingError(typeof detail === "string" ? detail : detail?.[0]?.msg || "Booking failed. Check the date and details.");
     } finally {
       setCreating(false);
     }
@@ -3723,7 +3607,8 @@ const AppointmentsView = ({ currentUser }) => {
                     )}
                   </td>
                   <td>
-                    <button className="text-xs text-blue-500 hover:underline">
+                    <button type="button" className="text-xs text-blue-500 hover:underline"
+                      onClick={() => setSelected(apt)} aria-haspopup="dialog">
                       View
                     </button>
                   </td>
@@ -3734,10 +3619,40 @@ const AppointmentsView = ({ currentUser }) => {
         )}
       </Card>
 
+      {selected && (
+        <Modal title="Appointment Details" icon={CalendarClock} onClose={() => setSelected(null)}>
+          <div role="dialog" aria-label="Appointment Details" onKeyDown={event => {
+            if (event.key === "Escape") setSelected(null);
+          }}>
+            <dl className="space-y-3 break-words">
+              {[
+                ["Date & Time", new Date(selected.scheduled_datetime).toLocaleString()],
+                [currentUser.role === "PATIENT" ? "Doctor" : "Patient",
+                  currentUser.role === "PATIENT" ? selected.doctor_name : selected.patient_name],
+                ["Title", selected.title],
+                ["Type", selected.appointment_type.replaceAll("_", " ")],
+                ["Status", selected.status],
+                ["Duration", selected.duration_minutes + " minutes"],
+                ["Location", selected.is_virtual ? "Virtual" : selected.location || "TBD"],
+                ["Description", selected.description],
+              ].map(([label, value]) => value && (
+                <div key={label}>
+                  <dt className="text-xs" style={{ color: "var(--text-dim)" }}>{label}</dt>
+                  <dd className="font-medium">{value}</dd>
+                </div>
+              ))}
+            </dl>
+            <button type="button" autoFocus className="mv-btn mv-btn-primary mt-4"
+              onClick={() => setSelected(null)}>Close</button>
+          </div>
+        </Modal>
+      )}
+
       {/* Create Appointment Modal */}
       {showCreate && (
         <Modal title="Schedule Appointment" icon={CalendarClock} onClose={() => setShowCreate(false)} wide>
           <form onSubmit={handleCreate} className="space-y-4">
+            {bookingError && <p role="alert">{bookingError}</p>}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="block text-sm font-medium mb-1">Title</label>
@@ -3804,14 +3719,12 @@ const AppointmentsView = ({ currentUser }) => {
 
             {currentUser.role === 'PATIENT' && (
               <div>
-                <label className="block text-sm font-medium mb-1">Doctor ID</label>
-                <input
-                  className="mv-input mv-focusable"
-                  placeholder="Doctor user ID"
-                  value={form.doctor_id}
-                  onChange={(e) => setForm(prev => ({ ...prev, doctor_id: e.target.value }))}
-                  required
-                />
+                <label className="block text-sm font-medium mb-1">Doctor</label>
+                <select className="mv-input mv-focusable" required value={form.doctor_id}
+                  onChange={e => setForm(prev => ({ ...prev, doctor_id: e.target.value }))}>
+                  <option value="">{findingDoctors ? "Loading doctors..." : doctorError ? "Could not load doctors" : doctors?.length ? "Select a doctor" : "No active doctors available"}</option>
+                  {doctors?.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                </select>
               </div>
             )}
 
@@ -3889,9 +3802,11 @@ const VIEWS = {
 export default function CryptcareApp() {
   const [theme, setTheme] = useState("light");
   const [currentUser, setCurrentUser] = useState(null);
+  const [draft, saveDraft] = useState(null);
   const [nav, setNav] = useState("overview");
   const [roleMenu, setRoleMenu] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [loadingApp, setLoadingApp] = useState(true);
   const [authView, setAuthView] = useState("landing"); // "landing" | "login" | "register"
   const [showRegister, setShowRegister] = useState(false);
@@ -3907,67 +3822,39 @@ export default function CryptcareApp() {
   }, []);
 
   useEffect(() => {
-    const handleStorageChange = async (e) => {
-      if (e.key === 'access_token') {
-        const token = localStorage.getItem('access_token');
-        if (!token) {
-          setCurrentUser(null);
-          setAuthView("landing");
-        } else {
-          try {
-            const me = await authService.getMe();
-            setCurrentUser(me);
-            setNav("overview");
-          } catch (err) {
-            localStorage.removeItem('access_token');
-            localStorage.removeItem('refresh_token');
-            setCurrentUser(null);
-            setAuthView("landing");
-          }
-        }
-      }
+    const handleSessionExpired = () => {
+      saveDraft(null); setCurrentUser(null);
+      setAuthView("landing");
     };
-    window.addEventListener('storage', handleStorageChange);
-    return () => window.removeEventListener('storage', handleStorageChange);
+    window.addEventListener('cryptcare:session-expired', handleSessionExpired);
+    return () => window.removeEventListener('cryptcare:session-expired', handleSessionExpired);
   }, []);
 
   useEffect(() => {
-    const init = async () => {
-      const token = localStorage.getItem('access_token');
-      if (token) {
-        try {
-          const me = await authService.getMe();
-          setCurrentUser(me);
-
-          try {
-            const notifs = await notificationService.getAll();
-            setNotifications(notifs || []);
-
-            const count = await notificationService.getUnreadCount();
-            setUnreadCount(count);
-          } catch (notifErr) {
-            console.warn("Notifications load failed:", notifErr);
-          }
-        } catch (e) {
-          localStorage.removeItem('access_token');
-          localStorage.removeItem('refresh_token');
-          setCurrentUser(null);
-        }
-      }
-      setLoadingApp(false);
-    };
-    init();
+    let active = true;
+    authService.restoreSession()
+      .then(me => { if (active) setCurrentUser(me); })
+      .catch(error => {
+        if (error.response?.status !== 401) console.warn("Session restore failed:", error.message);
+      })
+      .finally(() => { if (active) setLoadingApp(false); });
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
     if (!currentUser) return;
-    const interval = setInterval(async () => {
+    let active = true;
+    const updateUnread = async () => {
       try {
         const count = await notificationService.getUnreadCount();
-        setUnreadCount(count);
-      } catch (e) { }
-    }, 15000); // Poll every 15s
-    return () => clearInterval(interval);
+        if (active) setUnreadCount(count);
+      } catch (error) {
+        console.warn("Notifications load failed:", error.message);
+      }
+    };
+    void updateUnread();
+    const interval = setInterval(updateUnread, 15000);
+    return () => { active = false; clearInterval(interval); };
   }, [currentUser]);
 
   if (loadingApp) return <div className="min-h-screen flex items-center justify-center">Loading Secure Vault...</div>;
@@ -4038,10 +3925,15 @@ export default function CryptcareApp() {
   const switchRole = (id) => { /* Disabled, role is fixed */ };
   const go = (id) => { setNav(id); setSidebarOpen(false); };
 
-  const handleLogout = () => {
-    authService.logout();
-    setCurrentUser(null);
-    setAuthView("landing");
+  const handleLogout = async () => {
+    try {
+      await authService.logout();
+      setRoleMenu(false); setSidebarOpen(false); setNotificationsOpen(false); setNotifications([]); setUnreadCount(0); setNav("overview");
+      saveDraft(null); setCurrentUser(null);
+      setAuthView("landing");
+    } catch {
+      alert("Could not sign out. Please try again.");
+    }
   };
 
   return (
@@ -4098,8 +3990,8 @@ export default function CryptcareApp() {
             </button>
             <div className="relative">
               <button className="w-9 h-9 rounded-xl flex items-center justify-center text-gray-500 hover:bg-black/5 dark:hover:bg-white/5 relative mv-focusable" onClick={async () => {
-                setSidebarOpen(s => ({ ...s, notif: !s.notif }));
-                if (!sidebarOpen.notif) {
+                setNotificationsOpen(open => !open);
+                if (!notificationsOpen) {
                   const notifs = await notificationService.getAll();
                   setNotifications(notifs || []);
                 }
@@ -4111,14 +4003,18 @@ export default function CryptcareApp() {
                   </span>
                 )}
               </button>
-              {sidebarOpen.notif && (
+              {notificationsOpen && (
                 <div className="absolute right-0 top-full mt-2 w-72 mv-glass rounded-xl p-3 z-30 shadow-xl" style={{ background: "var(--panel-solid)" }}>
                   <div className="flex items-center justify-between mb-2 pb-2 border-b" style={{ borderColor: "var(--border)" }}>
                     <span className="font-semibold text-sm">Notifications</span>
                     <button className="text-xs text-blue-500" onClick={async () => {
-                      await api.put('/notifications/mark-all-read');
-                      setNotifications(n => n.map(x => ({ ...x, is_read: true })));
-                      setUnreadCount(0);
+                      try {
+                        const { data } = await api.put('/notifications/mark-all-read');
+                        setNotifications(n => n.map(x => ({ ...x, is_read: true })));
+                        setUnreadCount(data.unread_count);
+                      } catch {
+                        alert("Could not mark notifications as read. Please try again.");
+                      }
                     }}>Mark all read</button>
                   </div>
                   <div className="space-y-2 max-h-64 overflow-y-auto mv-scroll">
@@ -4150,7 +4046,7 @@ export default function CryptcareApp() {
               </button>
               {roleMenu && (
                 <div className="absolute right-0 top-full mt-2 w-64 mv-glass rounded-xl p-2 z-30" style={{ background: "var(--panel-solid)" }}>
-                  <div className="text-[10px] font-semibold uppercase px-2 py-1" style={{ color: "var(--text-faint)" }}>Switch Role View</div>
+                  <div className="text-[10px] font-semibold uppercase px-2 py-1" style={{ color: "var(--text-faint)" }}>Account</div>
                   <div className="p-2 text-xs text-center text-gray-500">Logged in as {currentUser.email}</div>
                   <div className="border-t my-1" style={{ borderColor: "var(--border)" }} />
                   <div className="mv-sidebar-item" onClick={handleLogout}><LogOut size={15} /> Sign out</div>
@@ -4167,7 +4063,7 @@ export default function CryptcareApp() {
                 <span style={{ color: "var(--text)" }}>{navItems.find(n => n.id === nav)?.label}</span>
               </div>
             </div>
-            <ViewComp go={go} currentUser={currentUser} />
+            <ViewComp go={go} currentUser={currentUser} {...(role==="doctor" && nav==="prescribe" ? {draft,saveDraft}: {})} />
           </main>
         </div>
       </div>

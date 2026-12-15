@@ -17,6 +17,7 @@ Security layers:
 """
 
 import threading
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
@@ -41,6 +42,7 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     reply: str
+    source: Literal["local_model", "unavailable", "guardrail"]
 
 
 @router.post("/chat", response_model=ChatResponse)
@@ -61,6 +63,11 @@ def chat_with_ai(
     _check_action_rate_limit(db, client_ip, "chat_with_ai", limit=5, window_seconds=60, is_ip=True)
 
     # ── Phase 5: prompt safety gate (injection + PHI + scope) ────────────────
+    import re
+    unsupported = r"[\u0b80-\u0bff]|\b(?:tamil|tanglish|tamizh|thanglish)(?:la|il)?\b"
+    language_notice = ChatResponse(source="guardrail", reply="Tamil is unavailable in this demo. Please ask in English.")
+    if re.search(unsupported, payload.message, re.I):
+        return language_notice
     safety = check_prompt_safety(payload.message)
     if not safety.is_safe:
         # Log the blocked attempt to audit trail without exposing the reason to the user
@@ -80,6 +87,7 @@ def chat_with_ai(
             pass  # Audit failure must never block the response
 
         return ChatResponse(
+            source="guardrail",
             reply=(
                 "I'm not able to help with that request. "
                 "Please ask a general health or medication question and I'll do my best to assist. "
@@ -98,11 +106,11 @@ def chat_with_ai(
         # answer_patient_question() also runs check_prompt_safety + enforce_response_boundary
         # internally, but we pre-check here to avoid acquiring the semaphore for blocked prompts.
         reply = answer_patient_question(payload.message)
+        if reply and re.search(r"[\u0b80-\u0bff]", reply):
+            return language_notice
+        source = "local_model" if reply else "unavailable"
         if not reply:
-            reply = (
-                "I'm currently unable to connect to the AI model. "
-                "Please ensure the local AI service (Ollama) is running."
-            )
+            reply = "The NVIDIA model is not available on this server. Start the local AI runtime and try again."
         else:
             # Belt-and-suspenders: enforce boundary again at this layer too
             reply = enforce_response_boundary(reply, max_length=2000)
@@ -125,4 +133,4 @@ def chat_with_ai(
     except Exception:
         pass
 
-    return ChatResponse(reply=reply)
+    return ChatResponse(reply=reply, source=source)

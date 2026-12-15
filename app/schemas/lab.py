@@ -37,6 +37,7 @@ class LabTestRequestResponse(BaseModel):
 
 
 class LabQueueItemResponse(BaseModel):
+    assigned_to_me: bool
     request_id: str
     patient_id: str
     test_name: str
@@ -66,3 +67,10 @@ class LabReportResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class LabReportListItem(BaseModel):
+    report_id: str
+    test_name: str
+    document_type: DocumentTypeEnum
+    uploaded_at: datetime

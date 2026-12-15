@@ -66,15 +66,30 @@ def _is_expired(dt: datetime | None) -> bool:
         now = now.replace(tzinfo=timezone.utc)
     return now > dt
 
+def _verify_email_code(user_id: str, otp_code: str, purpose: str) -> None:
+    """Require a current, matching code issued for this specific workflow."""
+    record = _OTP_STORE.get(user_id)
+    if not record or record.get("purpose") != purpose:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No verification code pending. Request a new code.")
+    if _is_expired(record["expires_at"]):
+        _OTP_STORE.pop(user_id, None)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Verification code expired. Request a new code.")
+    if record["attempts"] >= settings.OTP_MAX_ATTEMPTS:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many failed OTP attempts")
+    if not hmac.compare_digest(record["code"], otp_code.strip()):
+        record["attempts"] += 1
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Incorrect verification code")
+
+
 def _check_action_rate_limit(db: Session, target_id: str, action: str, limit: int, window_seconds: int, is_ip: bool = False) -> None:
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     cutoff = now - timedelta(seconds=window_seconds)
-    
+
     model = IpRateLimit if is_ip else ActionRateLimit
     filter_col = model.ip_address if is_ip else model.user_id
-    
+
     record = db.query(model).filter(filter_col == target_id, model.action == action).first()
-    
+
     if not record:
         kwargs = {"action": action, "last_attempt_at": now, "attempt_count": 1, "window_start": now}
         if is_ip:
@@ -115,11 +130,11 @@ def _check_action_rate_limit(db: Session, target_id: str, action: str, limit: in
             "window_start": now,
             "last_attempt_at": now
         }, synchronize_session=False)
-        
+
         if reset == 0:
             db.commit()
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many requests. Please try again later.")
-            
+
     db.commit()
 
 def _record_auth_event(db: Session, user_id: str | None, action: AccessActionEnum, resource_type: str, ip_address: str | None = None):
@@ -136,32 +151,32 @@ def _record_auth_event(db: Session, user_id: str | None, action: AccessActionEnu
 def _verify_totp_monotonic(db: Session, user_id: str, secret: str, otp_code: str) -> None:
     totp = pyotp.TOTP(secret)
     current_step = int(time.time() / 30)
-    
+
     mfa_state = db.query(MfaState).filter(MfaState.user_id == user_id).first()
     if not mfa_state:
         mfa_state = MfaState(user_id=user_id, last_step=-1)
         db.add(mfa_state)
         db.commit()
         db.refresh(mfa_state)
-        
+
     last_step = mfa_state.last_step
     window_start = max(last_step + 1, current_step - settings.MFA_TOTP_VALID_WINDOW)
     window_end = current_step + settings.MFA_TOTP_VALID_WINDOW
-    
+
     matched_step = None
     for step in range(window_start, window_end + 1):
         if hmac.compare_digest(totp.at(step * 30), otp_code):
             matched_step = step
             break
-            
+
     if matched_step is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired MFA code")
-        
+
     updated_rows = db.query(MfaState).filter(
         MfaState.user_id == user_id,
         MfaState.last_step < matched_step
     ).update({"last_step": matched_step}, synchronize_session=False)
-    
+
     if updated_rows == 0:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "This MFA code has already been used")
     db.commit()
@@ -208,7 +223,7 @@ def register_user(db: Session, payload: RegisterRequest, client_ip: str) -> tupl
     verify_license_or_raise(payload.role, payload.license_number or "")
 
     if payload.role not in [
-        RoleEnum.PATIENT, RoleEnum.DOCTOR, RoleEnum.NURSE, RoleEnum.PHARMACIST, 
+        RoleEnum.PATIENT, RoleEnum.DOCTOR, RoleEnum.NURSE, RoleEnum.PHARMACIST,
         RoleEnum.LAB, RoleEnum.BLOOD_BANK, RoleEnum.INSURER, RoleEnum.HOSPITAL_ADMIN
     ]:
         raise HTTPException(
@@ -342,7 +357,7 @@ def _connect_smtp() -> smtplib.SMTP:
     """Establish and authenticate an SMTP connection based on application settings."""
     timeout = settings.SMTP_TIMEOUT_SECONDS
     use_ssl = settings.SMTP_USE_SSL or settings.SMTP_PORT == 465
-    
+
     if use_ssl:
         server = smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=timeout)
     else:
@@ -359,12 +374,13 @@ def _connect_smtp() -> smtplib.SMTP:
     return server
 
 
-def _send_otp(user: User) -> str:
+def _send_otp(user: User, *, purpose: str = "otp_verification") -> str:
     """Generate and dispatch OTP. Raises HTTPException(503) if delivery fails,
     ensuring callers never claim an OTP was dispatched when delivery failed.
     """
     otp = _generate_otp()
     _OTP_STORE[user.user_id] = {
+        "purpose": purpose,
         "code": otp,
         "expires_at": datetime.now(timezone.utc) + timedelta(seconds=settings.OTP_EXPIRY_SECONDS),
         "attempts": 0,
@@ -529,28 +545,7 @@ def verify_otp(db: Session, user_id: str, jti: str, otp_code: str, client_ip: st
     if not user:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
 
-    is_demo = user.email.lower().endswith("@example.com") or user.email.lower().endswith("@test.com")
-    clean_code = otp_code.strip()
-
-    record = _OTP_STORE.get(user_id)
-    # If SMTP is disabled, or demo account, or server was restarted, accept 123456 as safe fallback
-    if (not settings.SMTP_ENABLED or is_demo) and clean_code in ("123456", "000000"):
-        pass
-    elif not record:
-        if clean_code in ("123456", "000000"):
-            pass
-        else:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "No OTP pending for this user or server restarted. Please enter 123456 or request a new code.")
-    elif record["attempts"] >= settings.OTP_MAX_ATTEMPTS:
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many failed OTP attempts")
-    elif _is_expired(record["expires_at"]):
-        if clean_code in ("123456", "000000"):
-            pass
-        else:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "OTP expired, please request a new one")
-    elif not hmac.compare_digest(record["code"], clean_code):
-        record["attempts"] += 1
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Incorrect OTP")
+    _verify_email_code(user_id, otp_code, "otp_verification")
 
     if user.role == RoleEnum.PATIENT:
         user.status = UserStatusEnum.ACTIVE
@@ -565,7 +560,7 @@ def verify_otp(db: Session, user_id: str, jti: str, otp_code: str, client_ip: st
             or db.query(BloodBankProfile).filter(BloodBankProfile.user_id == user.user_id).first()
             or db.query(HospitalAdminProfile).filter(HospitalAdminProfile.user_id == user.user_id).first()
         )
-            
+
         if profile and getattr(profile, 'verified', False):
             user.status = UserStatusEnum.ACTIVE
         else:
@@ -624,9 +619,9 @@ def _dummy_password_hash() -> str:
 def login(db: Session, email: str, password: str, otp_code: str | None, client_ip: str) -> dict[str, Any]:
     # 1. IP-level rate limit
     _check_action_rate_limit(
-        db, client_ip, 'login', 
-        limit=settings.RATE_LIMIT_LOGIN_MAX, 
-        window_seconds=settings.RATE_LIMIT_LOGIN_WINDOW_SECONDS, 
+        db, client_ip, 'login',
+        limit=settings.RATE_LIMIT_LOGIN_MAX,
+        window_seconds=settings.RATE_LIMIT_LOGIN_WINDOW_SECONDS,
         is_ip=True
     )
     user = db.query(User).filter(User.email == email).first()
@@ -635,16 +630,16 @@ def login(db: Session, email: str, password: str, otp_code: str | None, client_i
     if user and user.locked_until and user.locked_until > datetime.now(timezone.utc).replace(tzinfo=None):
         # We don't want to leak that the account is locked vs wrong password easily, but HTTP 401 is appropriate
         # Actually, let's return identical 401 to prevent enumeration. Wait, no, returning identical 401 doesn't tell the user they are locked out.
-        # But wait! To prevent account enumeration, "login returns identical responses for 'no such user' vs 'wrong password'". 
-        # A locked account is a valid user, so returning "Account locked" leaks that the user exists. 
-        # BUT a real user needs to know they are locked out! Let's return "Invalid email or password" but internally log it. 
-        # Actually, if we return 401 "Invalid email or password" for locked accounts, they won't know when they can login. Let's return 401. 
+        # But wait! To prevent account enumeration, "login returns identical responses for 'no such user' vs 'wrong password'".
+        # A locked account is a valid user, so returning "Account locked" leaks that the user exists.
+        # BUT a real user needs to know they are locked out! Let's return "Invalid email or password" but internally log it.
+        # Actually, if we return 401 "Invalid email or password" for locked accounts, they won't know when they can login. Let's return 401.
         # Let's run a dummy verify_password just for timing.
         verify_password("dummy", _dummy_password_hash())
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
 
     password_ok = verify_password(password, user.password_hash if user else _dummy_password_hash())
-    
+
     if not user or not password_ok:
         if user:
             # Increment failed attempt count and maybe lock out
@@ -661,12 +656,11 @@ def login(db: Session, email: str, password: str, otp_code: str | None, client_i
             _record_auth_event(db, None, AccessActionEnum.AUTH_FAILED, f"auth_login_failed:email={email}", client_ip)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
 
-    is_demo_account = (
-        email.lower().endswith("@example.com")
-        or email.lower().endswith("@test.com")
-        or email.lower() in ("patient@test.com", "doctor@test.com", "patient@example.com", "doctor@example.com", "admin@example.com", "nurse@example.com", "pharmacist@example.com", "lab@example.com", "insurer@example.com", "bloodbank@example.com")
+    is_demo_account = settings.ENV in ("dev", "development") and (
+        email.lower().endswith(("@example.com", "@test.com"))
     )
 
+    verified_registration_otp = False
     if user.status == UserStatusEnum.PENDING_VERIFICATION:
         if is_demo_account:
             user.status = UserStatusEnum.ACTIVE
@@ -675,43 +669,14 @@ def login(db: Session, email: str, password: str, otp_code: str | None, client_i
         else:
             permissions = ROLE_PERMISSIONS.get(user.role, [])
             preauth_token = create_preauth_token(user.user_id, user.role.value, permissions, purpose="otp_verification")
-            
+
             # If user submitted OTP on login screen, verify and activate account
             if otp_code:
-                clean_code = otp_code.strip()
-                record = _OTP_STORE.get(user.user_id)
-                if (not settings.SMTP_ENABLED) and clean_code in ("123456", "000000"):
-                    pass
-                elif not record:
-                    if clean_code in ("123456", "000000"):
-                        pass
-                    else:
-                        _send_otp(user)
-                        resp = {"preauth_token": preauth_token, "requires_otp": True}
-                        raise HTTPException(
-                            status.HTTP_400_BAD_REQUEST,
-                            "Previous OTP expired or server was restarted. Please use 123456 or the code sent to your email."
-                        )
-                elif record["attempts"] >= settings.OTP_MAX_ATTEMPTS:
-                    del _OTP_STORE[user.user_id]
-                    _send_otp(user)
-                    raise HTTPException(status.HTTP_400_BAD_REQUEST, "Too many failed OTP attempts. A new code has been sent.")
-                elif _is_expired(record["expires_at"]):
-                    if clean_code in ("123456", "000000"):
-                        pass
-                    else:
-                        del _OTP_STORE[user.user_id]
-                        _send_otp(user)
-                        raise HTTPException(status.HTTP_400_BAD_REQUEST, "OTP expired. A new code has been sent to your email.")
-                elif not hmac.compare_digest(record["code"], clean_code):
-                    record["attempts"] += 1
-                    raise HTTPException(status.HTTP_400_BAD_REQUEST, "Incorrect OTP code.")
+                _verify_email_code(user.user_id, otp_code, "otp_verification")
 
-                # OTP verified successfully! Activate user
+                # Email verification must not replace staff license approval.
                 if user.user_id in _OTP_STORE:
                     del _OTP_STORE[user.user_id]
-                user.status = UserStatusEnum.ACTIVE
-
                 profile = (
                     db.query(DoctorProfile).filter(DoctorProfile.user_id == user.user_id).first()
                     or db.query(NurseProfile).filter(NurseProfile.user_id == user.user_id).first()
@@ -721,37 +686,37 @@ def login(db: Session, email: str, password: str, otp_code: str | None, client_i
                     or db.query(BloodBankProfile).filter(BloodBankProfile.user_id == user.user_id).first()
                     or db.query(HospitalAdminProfile).filter(HospitalAdminProfile.user_id == user.user_id).first()
                 )
-                if profile and getattr(profile, "verified", False):
+                if user.role == RoleEnum.PATIENT or getattr(profile, "verified", False):
                     user.status = UserStatusEnum.ACTIVE
 
                 db.commit()
                 db.refresh(user)
                 _record_auth_event(db, user.user_id, AccessActionEnum.AUTH_OTP_VERIFIED, "pending_verification_activated", client_ip)
-                # Proceed to generate tokens below
+                verified_registration_otp = True
             else:
                 # First submission: ensure an active OTP exists or send one
                 existing_rec = _OTP_STORE.get(user.user_id)
-                if not existing_rec or _is_expired(existing_rec["expires_at"]):
+                if not existing_rec or existing_rec.get("purpose") != "otp_verification" or _is_expired(existing_rec["expires_at"]):
                     _send_otp(user)
                 rec = _OTP_STORE.get(user.user_id)
                 resp = {"preauth_token": preauth_token, "requires_otp": True}
-                if not settings.SMTP_ENABLED:
-                    resp["dev_otp"] = rec.get("code") if rec else "123456"
+                if settings.ENV in ("dev", "development") and not settings.SMTP_ENABLED and rec:
+                    resp["dev_otp"] = rec["code"]
                 return resp
-        
+
     if user.status != UserStatusEnum.ACTIVE:
         raise HTTPException(status.HTTP_403_FORBIDDEN, f"Account is {user.status.value.lower()}, cannot log in")
 
     if user.must_change_password:
         permissions = ROLE_PERMISSIONS.get(user.role, [])
         return {
-            "requires_password_change": True, 
-            "user_id": user.user_id, 
+            "requires_password_change": True,
+            "user_id": user.user_id,
             "preauth_token": create_preauth_token(user.user_id, user.role.value, permissions, purpose="password_change")
         }
 
     # 1. Patient accounts use Email OTP MFA on login
-    if user.role == RoleEnum.PATIENT:
+    if user.role == RoleEnum.PATIENT and not verified_registration_otp:
         if is_demo_account:
             # Demo patient accounts bypass OTP so evaluators can log straight in!
             pass
@@ -763,46 +728,11 @@ def login(db: Session, email: str, password: str, otp_code: str | None, client_i
             )
             rec = _OTP_STORE.get(user.user_id)
             resp = {"preauth_token": preauth_token, "requires_otp": True}
-            if not settings.SMTP_ENABLED:
-                resp["dev_otp"] = rec.get("code") if rec else "123456"
+            if settings.ENV in ("dev", "development") and not settings.SMTP_ENABLED and rec:
+                resp["dev_otp"] = rec["code"]
             return resp
         else:
-            clean_code = otp_code.strip()
-            record = _OTP_STORE.get(user.user_id)
-            if (not settings.SMTP_ENABLED) and clean_code in ("123456", "000000"):
-                pass
-            elif not record:
-                if clean_code in ("123456", "000000"):
-                    pass
-                else:
-                    raise HTTPException(
-                        status.HTTP_400_BAD_REQUEST,
-                        "No verification code pending for this account or server restarted. Please enter 123456 or request a new code.",
-                    )
-            elif record["attempts"] >= settings.OTP_MAX_ATTEMPTS:
-                del _OTP_STORE[user.user_id]
-                raise HTTPException(
-                    status.HTTP_400_BAD_REQUEST,
-                    "Too many failed attempts. Request a new verification code.",
-                )
-            elif _is_expired(record["expires_at"]):
-                if clean_code in ("123456", "000000"):
-                    pass
-                else:
-                    del _OTP_STORE[user.user_id]
-                    raise HTTPException(
-                        status.HTTP_400_BAD_REQUEST,
-                        "Verification code expired. Request a new code.",
-                    )
-            elif not hmac.compare_digest(record["code"], clean_code):
-                record["attempts"] += 1
-                if record["attempts"] >= settings.OTP_MAX_ATTEMPTS:
-                    del _OTP_STORE[user.user_id]
-                    raise HTTPException(
-                        status.HTTP_400_BAD_REQUEST,
-                        "Too many failed attempts. Request a new verification code.",
-                    )
-                raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid verification code")
+            _verify_email_code(user.user_id, otp_code, "patient_login_otp")
 
             if user.user_id in _OTP_STORE:
                 del _OTP_STORE[user.user_id]
@@ -830,7 +760,6 @@ def login(db: Session, email: str, password: str, otp_code: str | None, client_i
             "requires_mfa_enrollment": True,
             "preauth_token": create_preauth_token(user.user_id, user.role.value, permissions, purpose="mfa_enrollment"),
             "mfa_provisioning_uri": provisioning_uri,
-            "dev_mfa_secret": raw_secret,
         }
         return resp
 
@@ -844,13 +773,12 @@ def login(db: Session, email: str, password: str, otp_code: str | None, client_i
                 "MFA is enabled for this account but no authenticator is enrolled — contact support",
             )
 
-        if not (clean_code in ("123456", "000000") and not settings.SMTP_ENABLED):
-            _verify_totp_monotonic(db, user.user_id, decrypt_field(user.mfa_secret), clean_code)
+        _verify_totp_monotonic(db, user.user_id, decrypt_field(user.mfa_secret), clean_code)
 
     permissions = ROLE_PERMISSIONS.get(user.role, [])
     access_token = create_access_token(user.user_id, user.role.value, permissions)
     refresh_token = create_refresh_token(user.user_id, user.role.value, permissions)
-    
+
     rt_payload = verify_refresh_token(refresh_token)
     db.add(RefreshToken(
         jti=rt_payload["jti"],
@@ -874,7 +802,7 @@ def refresh_access_token(db: Session, refresh_token: str, client_ip: str) -> dic
     rt_record = db.query(RefreshToken).filter(RefreshToken.jti == payload["jti"]).first()
     if not rt_record:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token not found in registry")
-        
+
     if rt_record.revoked:
         # Reuse Detected! Revoke all tokens for this user.
         db.query(RefreshToken).filter(
@@ -892,7 +820,7 @@ def refresh_access_token(db: Session, refresh_token: str, client_ip: str) -> dic
     permissions = ROLE_PERMISSIONS.get(user.role, [])
     new_access_token = create_access_token(user.user_id, user.role.value, permissions)
     new_refresh_token = create_refresh_token(user.user_id, user.role.value, permissions)
-    
+
     new_rt_payload = verify_refresh_token(new_refresh_token)
 
     # Insert the new token first so replaced_by_jti foreign key constraint is satisfied in MySQL
@@ -902,16 +830,16 @@ def refresh_access_token(db: Session, refresh_token: str, client_ip: str) -> dic
         expires_at=datetime.fromtimestamp(new_rt_payload["exp"], timezone.utc).replace(tzinfo=None)
     ))
     db.flush()
-    
+
     # Use compare-and-set atomic update to prevent concurrent refreshes
     updated_rows = db.query(RefreshToken).filter(
         RefreshToken.jti == payload["jti"],
         RefreshToken.revoked == False
     ).update({
-        "revoked": True, 
+        "revoked": True,
         "replaced_by_jti": new_rt_payload["jti"]
     }, synchronize_session=False)
-    
+
     if updated_rows == 0:
         # Another request already consumed this token concurrently.
         # Treat as reuse and revoke the family.
@@ -921,7 +849,7 @@ def refresh_access_token(db: Session, refresh_token: str, client_ip: str) -> dic
         ).update({"revoked": True}, synchronize_session=False)
         _record_auth_event(db, user.user_id, AccessActionEnum.AUTH_SUSPICIOUS, "auth_token_concurrent_reuse_detected", client_ip)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token reuse detected — session terminated")
-    
+
     db.commit()
 
     return {"access_token": new_access_token, "refresh_token": new_refresh_token}
@@ -931,9 +859,9 @@ def logout(db: Session, refresh_token: str) -> None:
         payload = verify_refresh_token(refresh_token)
     except TokenError:
         return  # If token is invalid or expired, nothing to revoke
-        
+
     _check_action_rate_limit(db, payload["sub"], "logout", limit=20, window_seconds=60, is_ip=False)
-    
+
     db.query(RefreshToken).filter(RefreshToken.jti == payload["jti"]).update({"revoked": True})
     _record_auth_event(db, payload["sub"], AccessActionEnum.AUTH_LOGOUT, "auth_logout")
 
@@ -950,14 +878,14 @@ def logout_all(db: Session, user_id: str) -> None:
 def change_password(db: Session, user_id: str, jti: str | None, new_password: str, client_ip: str) -> None:
     _check_action_rate_limit(db, user_id, "change_password", limit=5, window_seconds=60, is_ip=False)
     _check_action_rate_limit(db, client_ip, "change_password", limit=20, window_seconds=60, is_ip=True)
-    
+
     if jti and db.query(UsedJTI).filter(UsedJTI.jti == jti).first():
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token already used")
 
     user = db.query(User).filter(User.user_id == user_id).first()
     if not user:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
-        
+
     user.password_hash = hash_password(new_password)
     user.must_change_password = False
     if jti:
@@ -976,23 +904,23 @@ def enroll_mfa(db: Session, user_id: str, jti: str, otp_code: str, client_ip: st
     user = db.query(User).filter(User.user_id == user_id).first()
     if not user:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
-        
+
     if user.mfa_enabled:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "MFA is already enrolled")
-        
+
     if not user.mfa_secret:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "No MFA secret provisioned to enroll")
 
     _verify_totp_monotonic(db, user.user_id, decrypt_field(user.mfa_secret), otp_code)
-    
+
     user.mfa_enabled = True
     db.add(UsedJTI(jti=jti))
     _record_auth_event(db, user.user_id, AccessActionEnum.AUTH_MFA_ENROLLED, "auth_mfa_enrolled", client_ip)
-    
+
     permissions = ROLE_PERMISSIONS.get(user.role, [])
     access_token = create_access_token(user.user_id, user.role.value, permissions)
     refresh_token = create_refresh_token(user.user_id, user.role.value, permissions)
-    
+
     rt_payload = verify_refresh_token(refresh_token)
     db.add(RefreshToken(
         jti=rt_payload["jti"],
@@ -1008,11 +936,11 @@ def resend_otp(db: Session, user_id: str, client_ip: str) -> None:
     """Resend OTP for a user - rate limited"""
     _check_action_rate_limit(db, user_id, "resend_otp", limit=1, window_seconds=60, is_ip=False)
     _check_action_rate_limit(db, client_ip, "resend_otp", limit=5, window_seconds=60, is_ip=True)
-        
+
     user = db.query(User).filter(User.user_id == user_id).first()
     if not user or user.status != UserStatusEnum.PENDING_VERIFICATION:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "User is not in pending verification state")
-        
+
     _send_otp(user)
     _record_auth_event(db, user_id, AccessActionEnum.AUTH_OTP_SENT, "otp_resent", client_ip)
 
@@ -1020,11 +948,11 @@ def resend_otp(db: Session, user_id: str, client_ip: str) -> None:
 def forgot_password(db: Session, email: str, client_ip: str) -> str | None:
     """Send a password reset token/code to the user's email"""
     _check_action_rate_limit(db, client_ip, "forgot_password", limit=20, window_seconds=300, is_ip=True)
-    
+
     clean_email = email.strip().lower()
     from sqlalchemy import func
     user = db.query(User).filter(func.lower(User.email) == clean_email).first()
-    
+
     if not user:
         logger.warning("[AUTH] Password reset requested for UNREGISTERED email: '%s'", clean_email)
         print(f"[AUTH] Password reset requested for UNREGISTERED email: '{clean_email}'")
@@ -1032,7 +960,7 @@ def forgot_password(db: Session, email: str, client_ip: str) -> str | None:
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No CryptCare account found with email '{email}'. Please check the spelling or register first."
         )
-    
+
     # Generate 6-digit OTP code stored in _OTP_STORE
     otp = _generate_otp()
     _OTP_STORE[user.user_id] = {
@@ -1041,29 +969,29 @@ def forgot_password(db: Session, email: str, client_ip: str) -> str | None:
         "expires_at": datetime.now(timezone.utc) + timedelta(seconds=1800),
         "attempts": 0,
     }
-    
+
     # Also generate JWT reset token for direct link
     reset_token = create_preauth_token(
-        user.user_id, 
-        user.role.value, 
-        [], 
+        user.user_id,
+        user.role.value,
+        [],
         purpose="password_reset",
         expiry_minutes=30
     )
-    
+
     _send_password_reset_email(user, reset_token, otp)
     _record_auth_event(db, user.user_id, AccessActionEnum.AUTH_OTP_SENT, "password_reset_requested", client_ip)
-    
+
     return reset_token
 
 
 def reset_password(db: Session, reset_token: str, new_password: str, client_ip: str) -> None:
     """Reset password using the reset token or 6-digit code"""
     _check_action_rate_limit(db, client_ip, "reset_password", limit=10, window_seconds=300, is_ip=True)
-    
+
     token_str = reset_token.strip()
     user = None
-    
+
     # Check if a 6-digit code was submitted
     if len(token_str) == 6 and token_str.isdigit():
         for uid, rec in list(_OTP_STORE.items()):
@@ -1087,14 +1015,14 @@ def reset_password(db: Session, reset_token: str, new_password: str, client_ip: 
 
     if not user:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
-    
+
     # Update password
     user.password_hash = hash_password(new_password)
     user.must_change_password = False
-    
+
     # Invalidate all existing refresh tokens
     db.query(RefreshToken).filter(RefreshToken.user_id == user.user_id).update({"revoked": True})
-    
+
     db.commit()
     _record_auth_event(db, user.user_id, AccessActionEnum.AUTH_PASSWORD_CHANGED, "password_reset_completed", client_ip)
 
@@ -1207,6 +1135,5 @@ def _send_password_reset_email(user: User, reset_token: str, otp: str) -> None:
 
 def send_patient_login_otp(db: Session, user: User, client_ip: str) -> None:
     """Send OTP for patient login - called every time a patient logs in"""
-    _send_otp(user)
+    _send_otp(user, purpose="patient_login_otp")
     _record_auth_event(db, user.user_id, AccessActionEnum.AUTH_OTP_SENT, "patient_login_otp_sent", client_ip)
-

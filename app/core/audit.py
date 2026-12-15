@@ -23,14 +23,15 @@ throughout the service layer.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+from sqlalchemy import exists, insert, literal, select
 from sqlalchemy.orm import Session
 
 from app.models.audit import AccessActionEnum, AccessLog, compute_entry_hash
 
 
-import uuid
-from sqlalchemy import insert, select, literal, exists
-from sqlalchemy.exc import SQLAlchemyError
 
 def write_access_log(
     db: Session,
@@ -44,14 +45,14 @@ def write_access_log(
     """
     Append a new AccessLog row chained to the most recent existing row,
     using an atomic compare-and-set to prevent concurrent forks of the chain.
-    
+
     This function will retry up to 5 times if a concurrent transaction
-    advances the chain before we do. If it succeeds, the new entry is 
-    immediately added to the session's transaction, requiring the caller 
+    advances the chain before we do. If it succeeds, the new entry is
+    immediately added to the session's transaction, requiring the caller
     to commit it.
     """
     max_retries = 5
-    for attempt in range(max_retries):
+    for _ in range(max_retries):
         last = (
             db.query(AccessLog)
             .order_by(AccessLog.accessed_at.desc(), AccessLog.log_id.desc())
@@ -70,8 +71,14 @@ def write_access_log(
                 accessed_at=str(last.accessed_at),
             )
 
-        new_log_id = str(uuid.uuid4())
-        
+        new_log_id = str(uuid4())
+        # SQLite's server-default CURRENT_TIMESTAMP only has second precision.
+        # A random UUID cannot order entries in the same second. Write an
+        # explicit, strictly increasing UTC timestamp on both supported engines.
+        accessed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        if last is not None and last.accessed_at >= accessed_at:
+            accessed_at = last.accessed_at + timedelta(microseconds=1)
+
         if prev_hash is None:
             # Genesis condition: ensure no rows exist at all
             condition = ~exists().where(AccessLog.log_id != None)
@@ -87,11 +94,12 @@ def write_access_log(
             literal(resource_id).label("resource_id"),
             literal(action.value).label("action"),
             literal(ip_address).label("ip_address"),
+            literal(accessed_at, type_=AccessLog.__table__.c.accessed_at.type).label("accessed_at"),
             literal(prev_hash).label("prev_hash")
         ).where(condition)
 
         stmt = insert(AccessLog).from_select(
-            ["log_id", "user_id", "patient_id", "resource_type", "resource_id", "action", "ip_address", "prev_hash"],
+            ["log_id", "user_id", "patient_id", "resource_type", "resource_id", "action", "ip_address", "accessed_at", "prev_hash"],
             sel
         )
 

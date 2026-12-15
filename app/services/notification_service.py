@@ -71,3 +71,11 @@ def mark_read(db: Session, current_user: CurrentUser, notification_id: str) -> N
     db.commit()
     db.refresh(notification)
     return notification
+
+
+def mark_all_read(db: Session, current_user: CurrentUser) -> None:
+    db.query(Notification).filter(
+        Notification.recipient_id == current_user.id,
+        Notification.is_read.is_(False),
+    ).update({Notification.is_read: True}, synchronize_session=False)
+    db.commit()

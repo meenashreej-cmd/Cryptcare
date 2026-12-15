@@ -1,14 +1,7 @@
 import axios from 'axios';
 
-/**
- * Axios instance for all CryptCare API calls.
- *
- * baseURL is intentionally relative ("/api/v1") so that:
- *  - In development, Vite's proxy (vite.config.js) forwards requests to
- *    http://localhost:8000 — no CORS issues.
- *  - In production, the reverse proxy (nginx / Caddy) routes /api to the
- *    FastAPI container on the same host.
- */
+// Both Vite and Vercel proxy this path. Same-origin routing lets the browser
+// send the backend's SameSite=Lax, HttpOnly refresh cookie.
 export const getBaseURL = () => {
   const envUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
   if (!envUrl) return '/api/v1';
@@ -16,91 +9,63 @@ export const getBaseURL = () => {
   return `${envUrl}/api/v1`;
 };
 
-const api = axios.create({
-  baseURL: getBaseURL(),
+const baseURL = getBaseURL();
+const api = axios.create({ baseURL, withCredentials: true });
+const sessionApi = axios.create({
+  baseURL,
+  withCredentials: true,
+  headers: { 'X-Requested-With': 'XMLHttpRequest' },
 });
 
-// ── Request interceptor ────────────────────────────────────────────────────
-// Attach the stored JWT access token to every outgoing request.
-api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('access_token');
-  if (token) config.headers.Authorization = `Bearer ${token}`;
+let accessToken = null;
+let pendingRefresh = null;
+let loggingOut = false;
+
+function rememberAccessToken(data) {
+  accessToken = typeof data.access_token === 'string' ? data.access_token : null;
+  return accessToken;
+}
+
+async function refreshSession() {
+  if (!pendingRefresh) {
+    pendingRefresh = sessionApi.post('/auth/refresh', null)
+      .then(({ data }) => {
+        const token = rememberAccessToken(data);
+        if (!token) throw new Error('API did not return an access token');
+        return token;
+      })
+      .catch(error => {
+        if (error.response?.status === 401) {
+          accessToken = null;
+          if (typeof window !== 'undefined') window.dispatchEvent(new Event('cryptcare:session-expired'));
+        }
+        throw error;
+      })
+      .finally(() => { pendingRefresh = null; });
+  }
+  return pendingRefresh;
+}
+
+api.interceptors.request.use(config => {
+  if (accessToken && !config.headers.get('Authorization')) {
+    config.headers.set('Authorization', `Bearer ${accessToken}`);
+    config._sessionToken = accessToken;
+  }
   return config;
 });
 
-// ── Response interceptor ───────────────────────────────────────────────────
-// On a 401, attempt a silent token refresh using the stored refresh token.
-// If the refresh succeeds, retry the original request once with the new token.
-// If the refresh fails (expired / missing), clear tokens and reload to login.
-let _isRefreshing = false;
-let _refreshQueue = [];  // queued requests waiting for the new token
-
-const processQueue = (error, token = null) => {
-  _refreshQueue.forEach(({ resolve, reject }) => {
-    if (error) reject(error);
-    else resolve(token);
-  });
-  _refreshQueue = [];
-};
-
-api.interceptors.response.use(
-  (response) => response,
-  async (error) => {
-    const original = error.config;
-
-    // Only attempt refresh for 401s that haven't already been retried,
-    // and skip the refresh endpoint itself to avoid infinite loops.
-    if (
-      error.response?.status === 401 &&
-      !original._retry &&
-      !original.url?.includes('/auth/refresh') &&
-      !original.url?.includes('/auth/login')
-    ) {
-      if (_isRefreshing) {
-        // Another request is already refreshing — queue this one.
-        return new Promise((resolve, reject) => {
-          _refreshQueue.push({ resolve, reject });
-        }).then((token) => {
-          original.headers.Authorization = `Bearer ${token}`;
-          return api(original);
-        });
-      }
-
-      original._retry = true;
-      _isRefreshing = true;
-
-      const refreshToken = localStorage.getItem('refresh_token');
-      if (!refreshToken) {
-        _isRefreshing = false;
-        localStorage.removeItem('access_token');
-        return Promise.reject(error);
-      }
-
-      try {
-        const { data } = await axios.post(`${getBaseURL()}/auth/refresh`, {
-          refresh_token: refreshToken,
-        }, {
-          headers: { 'X-Requested-With': 'XMLHttpRequest' }
-        });
-        const newAccessToken = data.access_token;
-        localStorage.setItem('access_token', newAccessToken);
-        api.defaults.headers.common.Authorization = `Bearer ${newAccessToken}`;
-        processQueue(null, newAccessToken);
-        original.headers.Authorization = `Bearer ${newAccessToken}`;
-        return api(original);
-      } catch (refreshError) {
-        processQueue(refreshError, null);
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
-        return Promise.reject(refreshError);
-      } finally {
-        _isRefreshing = false;
-      }
-    }
-
-    return Promise.reject(error);
-  }
-);
+api.interceptors.response.use(response => response, async error => {
+  const request = error.config;
+  if (error.response?.status !== 401 || !request?._sessionToken ||
+      request._retry || loggingOut ||
+      request.url?.startsWith('/auth/') && request.url !== '/auth/me') throw error;
+  request._retry = true;
+  // Another request may already have rotated the session.
+  const token = accessToken && accessToken !== request._sessionToken
+    ? accessToken : await refreshSession();
+  request.headers.set('Authorization', `Bearer ${token}`);
+  return api(request);
+});
 
 // ── AUTH ───────────────────────────────────────────────────────────────────
 export const authService = {
@@ -128,10 +93,7 @@ export const authService = {
     const payload = { email, password };
     if (otp_code) payload.otp_code = otp_code;
     const res = await api.post('/auth/login', payload);
-    if (res.data.access_token) {
-      localStorage.setItem('access_token', res.data.access_token);
-      localStorage.setItem('refresh_token', res.data.refresh_token);
-    }
+    if (res.data.access_token) rememberAccessToken(res.data);
     return res.data;
   },
   enrollMfa: async (otp_code, preauthToken) => {
@@ -140,10 +102,7 @@ export const authService = {
       config.headers = { Authorization: `Bearer ${preauthToken}` };
     }
     const res = await api.post('/auth/enroll-mfa', { otp_code }, config);
-    if (res.data.access_token) {
-      localStorage.setItem('access_token', res.data.access_token);
-      localStorage.setItem('refresh_token', res.data.refresh_token);
-    }
+    if (res.data.access_token) rememberAccessToken(res.data);
     return res.data;
   },
   getMe: async () => {
@@ -154,9 +113,28 @@ export const authService = {
     const res = await api.get('/auth/me');
     return res.data;
   },
-  logout: () => {
+  restoreSession: async () => {
+    // Discard keys left by earlier frontend versions. Do not reuse them.
     localStorage.removeItem('access_token');
     localStorage.removeItem('refresh_token');
+    await refreshSession();
+    return authService.getMe();
+  },
+  logout: async () => {
+    loggingOut = true;
+    try {
+      await pendingRefresh?.catch(() => {});
+      await sessionApi.post('/auth/logout', null);
+      accessToken = null;
+    } finally {
+      loggingOut = false;
+    }
+  },
+  changeRequiredPassword: async (newPassword, preauthToken) => {
+    const res = await api.post('/auth/change-password', { new_password: newPassword }, {
+      headers: { Authorization: `Bearer ${preauthToken}` },
+    });
+    return res.data;
   },
   forgotPassword: async (email) => {
     const res = await api.post('/auth/forgot-password', { email });
@@ -196,7 +174,7 @@ export const vaultService = {
     return res.data;
   },
   addAllergy: async (payload) => {
-    const res = await api.post('/vault/allergies', payload);
+    const res = await api.post('/vault/allergies', payload, { params: { patient_id: payload.patient_id } });
     return res.data;
   },
   getVaccinations: async (patientId) => {
@@ -204,7 +182,7 @@ export const vaultService = {
     return res.data;
   },
   addVaccination: async (payload) => {
-    const res = await api.post('/vault/vaccinations', payload);
+    const res = await api.post('/vault/vaccinations', payload, { params: { patient_id: payload.patient_id } });
     return res.data;
   },
   getDocuments: async (patientId) => {
@@ -367,8 +345,8 @@ export const bloodBankService = {
     const res = await api.put(`/blood-bank/requests/${requestId}/reject`, { reason });
     return res.data;
   },
-  rejectAndBroadcastRequest: async (requestId, reason) => {
-    const res = await api.put(`/blood-bank/requests/${requestId}/reject-broadcast`, { reason });
+  rejectAndBroadcastRequest: async (requestId) => {
+    const res = await api.post(`/blood-bank/requests/${requestId}/reject-and-broadcast`);
     return res.data;
   },
 };

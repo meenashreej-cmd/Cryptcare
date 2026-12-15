@@ -3,7 +3,7 @@ Phase 3 — Laboratory Management.
 
 Implements: create_lab_test_request, start_processing, upload_report, get_report.
 
-Extension: upload_report now accepts a document_type and uses secure file 
+Extension: upload_report now accepts a document_type and uses secure file
 handling with comprehensive security validation including MIME type verification,
 malware scanning, and secure storage.
 """
@@ -98,6 +98,10 @@ def start_processing(db: Session, current_user: CurrentUser, request_id: str) ->
     request = db.query(LabTestRequest).filter(LabTestRequest.request_id == request_id).first()
     if not request:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Lab test request not found")
+    from app.services.access_control import find_active_consent
+    if not all(find_active_consent(db, request.patient_id, current_user.id, "lab_requests", mode)
+               for mode in ("read", "write")):
+        raise HTTPException(403, "Patient approval for lab request read and write required")
     if request.status != LabRequestStatusEnum.REQUESTED:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Request is already {request.status.value}")
 
@@ -108,7 +112,7 @@ def start_processing(db: Session, current_user: CurrentUser, request_id: str) ->
         "status": LabRequestStatusEnum.IN_PROGRESS,
         "assigned_lab_id": lab_profile.lab_id
     })
-    
+
     if updated_count == 0:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "Request was concurrently claimed by another lab technician")
@@ -176,6 +180,10 @@ async def upload_report(
     if not request:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Lab test request not found")
 
+    from app.services.access_control import find_active_consent
+    if not all(find_active_consent(db, request.patient_id, current_user.id, "lab_requests", mode)
+               for mode in ("read", "write")):
+        raise HTTPException(403, "Patient approval for lab request read and write required")
     if request.status != LabRequestStatusEnum.IN_PROGRESS:
         raise HTTPException(status.HTTP_409_CONFLICT, "Request must be IN_PROGRESS before a lab can upload a report")
 
@@ -184,6 +192,10 @@ async def upload_report(
     if not lab_profile or request.assigned_lab_id != lab_profile.lab_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "This request is assigned to a different lab technician")
 
+    if not summary_text.strip() or len(summary_text)>4000:
+        raise HTTPException(422, "Enter a summary of up to 4000 characters")
+    if document_type != DocumentTypeEnum.OTHER and file.content_type not in _ALLOWED_MIME_TYPES.get(document_type, set()):
+        raise HTTPException(400, "File type does not match report category")
     # Secure file processing
     try:
         file_id, stored_filename, file_hash = await secure_file_handler.process_upload(
@@ -197,7 +209,7 @@ async def upload_report(
         lab_test_request_id=request.request_id,
         document_type=document_type,
         uploaded_by=current_user.id,
-        file_size_bytes=0,
+        file_size_bytes=file.size,
     )
     db.add(report)
     db.flush()
@@ -205,10 +217,10 @@ async def upload_report(
     # Encrypt file metadata for database storage
     file_path_aad = f"cryptcare:v2|lab_reports|{report.report_id}|file_path_encrypted|{request.patient_id}"
     file_path_encrypted = encrypt(stored_filename, aad=file_path_aad)
-    
+
     summary_aad = f"cryptcare:v2|lab_reports|{report.report_id}|report_summary_encrypted|{request.patient_id}"
     summary_ct = encrypt(summary_text, aad=summary_aad)
-    
+
     filename_aad = f"cryptcare:v2|lab_reports|{report.report_id}|original_filename_encrypted|{request.patient_id}"
     filename_ct = encrypt(file.filename or "", aad=filename_aad) if file.filename else None
 
@@ -218,7 +230,7 @@ async def upload_report(
     report.report_summary_encrypted = summary_ct
     # Store file hash for integrity verification
     setattr(report, 'file_hash', file_hash)  # Add this field to model if needed
-    
+
     request.status = LabRequestStatusEnum.COMPLETED
     _write_access_log(db, current_user.id, "lab_reports", None, AccessActionEnum.WRITE, patient_id=request.patient_id)
     db.commit()
@@ -262,39 +274,48 @@ def get_report(db: Session, current_user: CurrentUser, report_id: str) -> LabRep
 
 
 def get_lab_requests(
-    db: Session, 
-    current_user: CurrentUser, 
+    db: Session,
+    current_user: CurrentUser,
     status_filter: LabRequestStatusEnum | None = None,
     skip: int = 0,
     limit: int = 50
 ) -> list[dict]:
     if current_user.role != "LAB":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only lab staff can view the queue")
-    
+
     from app.models.consent import ConsentRequest, ConsentStatusEnum, ResourceTypeEnum
-    
+
+    from datetime import datetime
+    from app.models.consent import PermissionEnum
+    from app.models.user import LabProfile
+    lab = db.query(LabProfile).filter_by(user_id=current_user.id).one_or_none()
+    if not lab:
+        raise HTTPException(403, "Lab profile required")
     active_consents = db.query(ConsentRequest.patient_id).filter(
         ConsentRequest.grantee_id == current_user.id,
         ConsentRequest.resource_type.in_([ResourceTypeEnum.LAB_REQUESTS, ResourceTypeEnum.ALL]),
+        ConsentRequest.expires_at > datetime.utcnow(),
+        ConsentRequest.permission.in_([PermissionEnum.BOTH, PermissionEnum.READ]),
         ConsentRequest.status == ConsentStatusEnum.ACTIVE
     ).subquery()
-    
+
     query = db.query(LabTestRequest).filter(LabTestRequest.patient_id.in_(active_consents))
     if status_filter:
         query = query.filter(LabTestRequest.status == status_filter)
-        
+
     requests = query.order_by(LabTestRequest.requested_at.desc()).offset(skip).limit(limit).all()
-    
+
     _write_access_log(db, current_user.id, "lab_test_requests_queue", None, AccessActionEnum.READ)
     db.commit()
-    
+
     return [
         {
             "request_id": r.request_id,
             "patient_id": r.patient_id,
             "test_name": r.test_name,
             "status": r.status,
-            "created_at": r.requested_at
+            "requested_at": r.requested_at,
+            "assigned_to_me": r.assigned_lab_id == lab.lab_id
         }
         for r in requests
     ]

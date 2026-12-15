@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import {
   Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck,
-  KeyRound, Inbox, RefreshCw, X, Check, AlertCircle, ChevronDown
+  KeyRound, Inbox, RefreshCw, X, Check, AlertCircle
 } from "lucide-react";
 import { authService } from "./api";
 import AuthVisualHero from "./AuthVisualHero";
@@ -27,7 +27,8 @@ export default function LoginPage({
   const [isMfaStep, setIsMfaStep] = useState(false);
   const [mfaEnrollPreauth, setMfaEnrollPreauth] = useState(null);
   const [devMfaSecret, setDevMfaSecret] = useState(null);
-  const [mfaUri, setMfaUri] = useState(null);
+  const [passwordChangeToken, setPasswordChangeToken] = useState(null);
+  const [replacementPassword, setReplacementPassword] = useState("");
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [canResendOtp, setCanResendOtp] = useState(true);
   const [resendCooldown, setResendCooldown] = useState(0);
@@ -44,9 +45,6 @@ export default function LoginPage({
   const [forgotError, setForgotError] = useState("");
   const [forgotSuccessMsg, setForgotSuccessMsg] = useState("");
   const [showNewPassword, setShowNewPassword] = useState(false);
-
-  // Collapsible demo quick-fill drawer
-  const [showDemoAccounts, setShowDemoAccounts] = useState(false);
 
   // Check URL parameters for password reset token
   useEffect(() => {
@@ -83,6 +81,15 @@ export default function LoginPage({
     setInfoMessage("");
 
     try {
+      if (passwordChangeToken) {
+        await authService.changeRequiredPassword(replacementPassword, passwordChangeToken);
+        setPasswordChangeToken(null);
+        setReplacementPassword("");
+        setPassword("");
+        setOtpCode("");
+        setInfoMessage("Password updated. Sign in with your new password.");
+        return;
+      }
       if (mfaEnrollPreauth && otpCode) {
         await authService.enrollMfa(otpCode.trim(), mfaEnrollPreauth);
         const me = await authService.getMe();
@@ -92,7 +99,12 @@ export default function LoginPage({
 
       const response = await authService.login(email, password, otpCode ? otpCode.trim() : null);
 
-      if (response.requires_otp) {
+      if (response.requires_password_change) {
+        if (!response.preauth_token) throw new Error("Missing password change token");
+        setPasswordChangeToken(response.preauth_token);
+        setNeedsOtp(false);
+        setInfoMessage("Set a new password to continue.");
+      } else if (response.requires_otp) {
         setNeedsOtp(true);
         setIsMfaStep(false);
         setMfaEnrollPreauth(null);
@@ -107,9 +119,10 @@ export default function LoginPage({
         setPatientPreauthToken(null);
         setOtpCode("");
         setError("");
-        setInfoMessage("First-time MFA setup: Scan the QR code or enter the key into your authenticator app (Google Authenticator / Authy), then enter the 6-digit code.");
-        if (response.dev_mfa_secret) setDevMfaSecret(response.dev_mfa_secret);
-        if (response.mfa_provisioning_uri) setMfaUri(response.mfa_provisioning_uri);
+        setInfoMessage("First-time MFA setup: Enter the setup key into your authenticator app (Google Authenticator / Authy), then enter the 6-digit code.");
+        const uri = response.mfa_provisioning_uri;
+        const manualKey = uri ? new URL(uri).searchParams.get("secret") : null;
+        setDevMfaSecret(manualKey || response.dev_mfa_secret || null);
       } else {
         const me = await authService.getMe();
         onLogin(me);
@@ -157,20 +170,6 @@ export default function LoginPage({
     } finally {
       setLoading(false);
     }
-  };
-
-  const fillDemoAccount = (demoEmail) => {
-    setEmail(demoEmail);
-    setPassword("Password123");
-    setNeedsOtp(false);
-    setIsMfaStep(false);
-    setMfaEnrollPreauth(null);
-    setPatientPreauthToken(null);
-    setOtpCode("");
-    setDevMfaSecret(null);
-    setMfaUri(null);
-    setError("");
-    setInfoMessage("");
   };
 
   const handleForgotPassword = async (e) => {
@@ -234,7 +233,7 @@ export default function LoginPage({
       {/* Main Two-Column Container */}
       <main className="flex-1 flex items-center justify-center px-4 sm:px-6 lg:px-12 py-6 lg:py-10 relative z-10">
         <div className="w-full max-w-6xl grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-14 items-center">
-          
+
           {/* Left Column: Brand Hero + Patient Orbit Graphic + Feature Highlights */}
           <div className="lg:col-span-7 flex flex-col justify-center">
             <AuthVisualHero isRegister={false} onBackToLanding={onBackToLanding} />
@@ -243,7 +242,7 @@ export default function LoginPage({
           {/* Right Column: Clean White Login Card */}
           <div className="lg:col-span-5 w-full flex justify-center">
             <div className="w-full max-w-md bg-white rounded-3xl p-7 sm:p-9 shadow-[0_20px_50px_rgba(11,32,56,0.08)] border border-slate-100/90 relative z-20">
-              
+
               {/* Card Header */}
               <div className="mb-6">
                 <h2 className="text-2xl sm:text-[28px] font-extrabold text-[#0B2038] font-display tracking-tight leading-tight">
@@ -278,7 +277,7 @@ export default function LoginPage({
 
               {/* Login Form */}
               <form onSubmit={handleLogin} className="space-y-4">
-                
+
                 {/* Email Address */}
                 <div>
                   <label htmlFor="login-email" className="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1.5">
@@ -295,7 +294,7 @@ export default function LoginPage({
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="Email address"
-                      disabled={loading || needsOtp}
+                      disabled={loading || needsOtp || Boolean(passwordChangeToken)}
                       required
                       className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 bg-slate-50/40 text-slate-800 text-sm placeholder-slate-400 outline-none focus:bg-white focus:border-[#0FB6AA] focus:ring-2 focus:ring-[#0FB6AA]/15 transition-all"
                     />
@@ -318,7 +317,7 @@ export default function LoginPage({
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Password"
-                      disabled={loading || needsOtp}
+                      disabled={loading || needsOtp || Boolean(passwordChangeToken)}
                       required
                       className="w-full pl-10 pr-11 py-3 rounded-xl border border-slate-200 bg-slate-50/40 text-slate-800 text-sm placeholder-slate-400 outline-none focus:bg-white focus:border-[#0FB6AA] focus:ring-2 focus:ring-[#0FB6AA]/15 transition-all"
                     />
@@ -333,6 +332,17 @@ export default function LoginPage({
                   </div>
                 </div>
 
+                {passwordChangeToken && (
+                  <div>
+                    <label htmlFor="required-new-password" className="block text-xs font-semibold">New password</label>
+                    <input
+                      id="required-new-password" className="w-full p-3 rounded-xl border"
+                      type="password" autoComplete="new-password" minLength={10} maxLength={128}
+                      value={replacementPassword} onChange={e => setReplacementPassword(e.target.value)} required
+                    />
+                    <p className="text-xs text-slate-500 mt-1">At least 10 characters, including a capital letter and a number.</p>
+                  </div>
+                )}
                 {/* OTP / MFA Verification Row (Dynamic Inline Challenge) */}
                 {needsOtp && (
                   <div className="pt-2 animate-fade-in space-y-3">
@@ -374,7 +384,7 @@ export default function LoginPage({
                     <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
                       <span>
                         {isMfaStep
-                          ? (mfaEnrollPreauth ? "Scan QR code or enter secret" : "Open Google Authenticator / Authy")
+                          ? (mfaEnrollPreauth ? "Enter the setup key in your authenticator app" : "Open Google Authenticator / Authy")
                           : "Code sent to your email"}
                       </span>
                       {!isMfaStep && !mfaEnrollPreauth && (
@@ -390,7 +400,7 @@ export default function LoginPage({
                     </div>
 
                     {/* First-time MFA QR Enrollment */}
-                    {mfaEnrollPreauth && (devMfaSecret || mfaUri) && (
+                    {mfaEnrollPreauth && devMfaSecret && (
                       <div className="mt-2 p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200 text-xs text-blue-900 space-y-2">
                         <div className="flex items-center justify-between font-semibold">
                           <span className="flex items-center gap-1.5">
@@ -407,19 +417,6 @@ export default function LoginPage({
                             </button>
                           )}
                         </div>
-
-                        {mfaUri && (
-                          <div className="flex flex-col items-center justify-center p-3 bg-white rounded-xl border border-blue-100 shadow-sm">
-                            <img
-                              src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(mfaUri)}`}
-                              alt="Scan QR code with Google Authenticator or Authy"
-                              className="w-36 h-36 object-contain rounded-lg"
-                            />
-                            <p className="text-[11px] text-slate-500 mt-2 font-medium text-center">
-                              Scan with Google Authenticator or Authy
-                            </p>
-                          </div>
-                        )}
 
                         {devMfaSecret && (
                           <div>
@@ -510,86 +507,7 @@ export default function LoginPage({
                 </p>
               </div>
 
-              {/* Collapsible Demo Quick-Selector (For Testing) */}
-              <div className="mt-4 pt-3 border-t border-dashed border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowDemoAccounts(!showDemoAccounts)}
-                  className="w-full flex items-center justify-between text-[11px] font-semibold text-slate-400 hover:text-slate-600 uppercase tracking-wider py-1 focus:outline-none"
-                >
-                  <span>Quick Demo Accounts</span>
-                  <ChevronDown size={14} className={`transform transition-transform ${showDemoAccounts ? "rotate-180" : ""}`} />
-                </button>
 
-                {showDemoAccounts && (
-                  <div className="grid grid-cols-2 gap-1.5 mt-2.5 text-xs animate-fade-in">
-                    <button
-                      type="button"
-                      onClick={() => fillDemoAccount("patient@example.com")}
-                      className="p-2 rounded-xl bg-sky-50/70 hover:bg-sky-100/70 text-sky-800 font-medium text-left border border-sky-100 transition-colors flex items-center justify-between"
-                    >
-                      <span>🧑 Patient</span>
-                      <span className="text-[9px] bg-sky-200/80 px-1 py-0.5 rounded font-mono font-bold">OTP</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fillDemoAccount("doctor@example.com")}
-                      className="p-2 rounded-xl bg-teal-50/70 hover:bg-teal-100/70 text-teal-800 font-medium text-left border border-teal-100 transition-colors flex items-center justify-between"
-                    >
-                      <span>👨‍⚕️ Doctor</span>
-                      <span className="text-[9px] bg-teal-200/80 px-1 py-0.5 rounded font-mono font-bold">MFA</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fillDemoAccount("admin@example.com")}
-                      className="p-2 rounded-xl bg-blue-50/70 hover:bg-blue-100/70 text-blue-800 font-medium text-left border border-blue-100 transition-colors flex items-center justify-between"
-                    >
-                      <span>🏥 Admin</span>
-                      <span className="text-[9px] bg-blue-200/80 px-1 py-0.5 rounded font-mono font-bold">MFA</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fillDemoAccount("nurse@example.com")}
-                      className="p-2 rounded-xl bg-emerald-50/70 hover:bg-emerald-100/70 text-emerald-800 font-medium text-left border border-emerald-100 transition-colors flex items-center justify-between"
-                    >
-                      <span>👩‍⚕️ Nurse</span>
-                      <span className="text-[9px] bg-emerald-200/80 px-1 py-0.5 rounded font-mono font-bold">MFA</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fillDemoAccount("pharmacist@example.com")}
-                      className="p-2 rounded-xl bg-amber-50/70 hover:bg-amber-100/70 text-amber-800 font-medium text-left border border-amber-100 transition-colors flex items-center justify-between"
-                    >
-                      <span>💊 Pharmacist</span>
-                      <span className="text-[9px] bg-amber-200/80 px-1 py-0.5 rounded font-mono font-bold">MFA</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fillDemoAccount("lab@example.com")}
-                      className="p-2 rounded-xl bg-purple-50/70 hover:bg-purple-100/70 text-purple-800 font-medium text-left border border-purple-100 transition-colors flex items-center justify-between"
-                    >
-                      <span>🔬 Lab Tech</span>
-                      <span className="text-[9px] bg-purple-200/80 px-1 py-0.5 rounded font-mono font-bold">MFA</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fillDemoAccount("insurer@example.com")}
-                      className="p-2 rounded-xl bg-indigo-50/70 hover:bg-indigo-100/70 text-indigo-800 font-medium text-left border border-indigo-100 transition-colors flex items-center justify-between"
-                    >
-                      <span>🛡️ Insurer</span>
-                      <span className="text-[9px] bg-indigo-200/80 px-1 py-0.5 rounded font-mono font-bold">MFA</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fillDemoAccount("bloodbank@example.com")}
-                      className="p-2 rounded-xl bg-rose-50/70 hover:bg-rose-100/70 text-rose-800 font-medium text-left border border-rose-100 transition-colors flex items-center justify-between"
-                    >
-                      <span>🩸 Blood Bank</span>
-                      <span className="text-[9px] bg-rose-200/80 px-1 py-0.5 rounded font-mono font-bold">MFA</span>
-                    </button>
-                  </div>
-                )}
-              </div>
 
             </div>
           </div>
