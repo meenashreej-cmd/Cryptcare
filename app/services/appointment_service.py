@@ -10,14 +10,59 @@ from sqlalchemy.orm import Session
 from sqlalchemy import and_, or_, desc
 
 from app.models.appointment import Appointment, AppointmentStatusEnum, AppointmentTypeEnum
-from app.models.user import User, RoleEnum
+from app.models.user import DoctorProfile, RoleEnum, User, UserStatusEnum
 from app.schemas.appointment import (
     AppointmentCreateRequest, 
     AppointmentUpdateRequest, 
     AppointmentResponse,
     AppointmentStatsResponse,
+    AvailableDoctorResponse,
     utc_naive,
 )
+
+
+def _appointment_duration(value: str | None) -> int:
+    return int(value) if value and value.isascii() and value.isdecimal() and len(value) <= 6 and int(value) > 0 else 30
+
+
+def _busy_doctors(db: Session, doctor_ids: list[str], start: datetime, minutes: int, *, lock: bool = False) -> set[str]:
+    end = start + timedelta(minutes=minutes)
+    appointments = db.query(
+        Appointment.doctor_id, Appointment.scheduled_datetime, Appointment.duration_minutes
+    ).filter(
+        Appointment.doctor_id.in_(doctor_ids),
+        Appointment.scheduled_datetime < end,
+        Appointment.status.in_([
+            AppointmentStatusEnum.SCHEDULED,
+            AppointmentStatusEnum.CONFIRMED,
+            AppointmentStatusEnum.IN_PROGRESS,
+        ]),
+    )
+    if lock:
+        appointments = appointments.with_for_update()
+    return {
+        doctor_id for doctor_id, scheduled_at, duration in appointments.all()
+        if scheduled_at + timedelta(minutes=_appointment_duration(duration)) > start
+    }
+
+
+def available_doctors(db: Session, scheduled_at: datetime, duration: int) -> list[AvailableDoctorResponse]:
+    start = utc_naive(scheduled_at)
+    if start <= datetime.now(timezone.utc).replace(tzinfo=None):
+        raise HTTPException(status_code=422, detail="Choose a future appointment time.")
+    doctors = db.query(User.user_id, User.full_name, DoctorProfile.specialization, DoctorProfile.hospital_name).join(
+        DoctorProfile, DoctorProfile.user_id == User.user_id
+    ).filter(
+        User.role == RoleEnum.DOCTOR,
+        User.status == UserStatusEnum.ACTIVE,
+        DoctorProfile.verified.is_(True),
+    ).order_by(User.full_name, User.user_id).all()
+    busy = _busy_doctors(db, [doctor.user_id for doctor in doctors], start, duration)
+    return [
+        AvailableDoctorResponse(doctor_id=doctor.user_id, full_name=doctor.full_name,
+                                specialization=doctor.specialization, hospital_name=doctor.hospital_name)
+        for doctor in doctors if doctor.user_id not in busy
+    ]
 
 
 def create_appointment(
@@ -42,25 +87,15 @@ def create_appointment(
     doctor = db.query(User).filter(
         User.user_id == request.doctor_id,
         User.role == RoleEnum.DOCTOR
-    ).first()
+    ).with_for_update().first()
     if not doctor:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Doctor not found"
         )
     
-    # Check for scheduling conflicts (optional)
-    existing_appointment = db.query(Appointment).filter(
-        Appointment.doctor_id == request.doctor_id,
-        Appointment.scheduled_datetime == request.scheduled_datetime,
-        Appointment.status.in_([
-            AppointmentStatusEnum.SCHEDULED,
-            AppointmentStatusEnum.CONFIRMED,
-            AppointmentStatusEnum.IN_PROGRESS
-        ])
-    ).first()
-    
-    if existing_appointment:
+    duration = _appointment_duration(request.duration_minutes)
+    if _busy_doctors(db, [request.doctor_id], request.scheduled_datetime, duration, lock=True):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Doctor already has an appointment scheduled at this time"

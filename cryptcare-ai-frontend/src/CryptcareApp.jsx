@@ -3679,6 +3679,11 @@ const AppointmentsView = ({ currentUser }) => {
 
   const [showCreate, setShowCreate] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [availableDoctors, setAvailableDoctors] = useState(null);
+  const [availabilityError, setAvailabilityError] = useState("");
+  const [bookingError, setBookingError] = useState("");
+  const [availabilityRevision, setAvailabilityRevision] = useState(0);
+  const isPatient = currentUser.role === "PATIENT";
   const [form, setForm] = useState({
     patient_id: '',
     doctor_id: '',
@@ -3691,8 +3696,33 @@ const AppointmentsView = ({ currentUser }) => {
     is_virtual: false
   });
 
+  const { scheduled_datetime: scheduledAt, duration_minutes: duration } = form;
+  useEffect(() => {
+    if (!showCreate || !isPatient || !scheduledAt) return;
+    let active = true;
+    setAvailableDoctors(null);
+    setAvailabilityError("");
+    appointmentService.getAvailableDoctors(new Date(scheduledAt).toISOString(), duration)
+      .then(doctors => { if (active) setAvailableDoctors(doctors); })
+      .catch(error => {
+        if (active) setAvailabilityError(error.response?.status === 422
+          ? "Choose a future date and time."
+          : "Could not load available doctors. Change the appointment time to try again.");
+      });
+    return () => { active = false; };
+  }, [showCreate, isPatient, scheduledAt, duration, availabilityRevision]);
+
+  const changeSlot = (field, value) => {
+    setAvailableDoctors(null);
+    setAvailabilityError("");
+    setBookingError("");
+    setForm(previous => ({ ...previous, [field]: value, doctor_id: "" }));
+  };
+
   const handleCreate = async (e) => {
     e.preventDefault();
+    if (creating || (isPatient && !availableDoctors?.some(doctor => doctor.doctor_id === form.doctor_id))) return;
+    setBookingError("");
     setCreating(true);
     try {
       const appointmentData = {
@@ -3721,7 +3751,14 @@ const AppointmentsView = ({ currentUser }) => {
         is_virtual: false
       });
     } catch (err) {
-      console.error("Failed to create appointment:", err);
+      if (err.response?.status === 409 && isPatient) {
+        setForm(previous => ({ ...previous, doctor_id: "" }));
+        setAvailabilityRevision(revision => revision + 1);
+        setBookingError("This doctor is no longer available for this slot. Please choose another doctor or time.");
+      } else {
+        const detail = err.response?.data?.detail;
+        setBookingError(typeof detail === "string" ? detail : "Could not schedule the appointment.");
+      }
     } finally {
       setCreating(false);
     }
@@ -3852,7 +3889,7 @@ const AppointmentsView = ({ currentUser }) => {
                   type="datetime-local"
                   className="mv-input mv-focusable"
                   value={form.scheduled_datetime}
-                  onChange={(e) => setForm(prev => ({ ...prev, scheduled_datetime: e.target.value }))}
+                  onChange={(e) => changeSlot("scheduled_datetime", e.target.value)}
                   required
                 />
               </div>
@@ -3861,7 +3898,7 @@ const AppointmentsView = ({ currentUser }) => {
                 <select
                   className="mv-input mv-focusable"
                   value={form.duration_minutes}
-                  onChange={(e) => setForm(prev => ({ ...prev, duration_minutes: e.target.value }))}
+                  onChange={(e) => changeSlot("duration_minutes", e.target.value)}
                 >
                   <option value="15">15 minutes</option>
                   <option value="30">30 minutes</option>
@@ -3884,16 +3921,28 @@ const AppointmentsView = ({ currentUser }) => {
               </div>
             )}
 
-            {currentUser.role === 'PATIENT' && (
+            {isPatient && (
               <div>
-                <label className="block text-sm font-medium mb-1">Doctor ID</label>
-                <input
+                <label htmlFor="appointment-doctor" className="block text-sm font-medium mb-1">Available doctors</label>
+                <select
+                  id="appointment-doctor"
                   className="mv-input mv-focusable"
-                  placeholder="Doctor user ID"
                   value={form.doctor_id}
                   onChange={(e) => setForm(prev => ({ ...prev, doctor_id: e.target.value }))}
+                  disabled={!availableDoctors?.length}
                   required
-                />
+                >
+                  <option value="">Choose a doctor</option>
+                  {availableDoctors?.map(doctor => (
+                    <option key={doctor.doctor_id} value={doctor.doctor_id}>
+                      {[doctor.full_name, doctor.specialization, doctor.hospital_name].filter(Boolean).join(" · ")}
+                    </option>
+                  ))}
+                </select>
+                {!scheduledAt && <p className="text-sm mt-1">Select a date and time to see available doctors.</p>}
+                {scheduledAt && !availabilityError && !availableDoctors && <p role="status">Checking availability…</p>}
+                {availableDoctors?.length === 0 && <p role="status">No doctors are available for this slot. Try another time.</p>}
+                {availabilityError && <p role="alert">{availabilityError}</p>}
               </div>
             )}
 
@@ -3928,11 +3977,12 @@ const AppointmentsView = ({ currentUser }) => {
               <label htmlFor="virtual" className="text-sm">Virtual appointment</label>
             </div>
 
+            {bookingError && <p role="alert">{bookingError}</p>}
             <div className="flex gap-2 justify-end pt-4">
               <button type="button" className="mv-btn mv-btn-ghost" onClick={() => setShowCreate(false)}>
                 Cancel
               </button>
-              <button type="submit" className="mv-btn mv-btn-primary" disabled={creating}>
+              <button type="submit" className="mv-btn mv-btn-primary" disabled={creating || (isPatient && (!form.doctor_id || !availableDoctors?.length))}>
                 {creating ? 'Creating...' : 'Schedule Appointment'}
               </button>
             </div>

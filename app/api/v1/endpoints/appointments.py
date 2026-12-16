@@ -8,7 +8,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.core.rbac import CurrentUser, get_current_user
+from app.core.rbac import CurrentUser, get_current_user, require_role
 from app.db.session import get_db
 from app.models.appointment import AppointmentStatusEnum
 from app.schemas.appointment import (
@@ -16,7 +16,8 @@ from app.schemas.appointment import (
     AppointmentUpdateRequest,
     AppointmentResponse,
     AppointmentListResponse,
-    AppointmentStatsResponse
+    AppointmentStatsResponse,
+    AvailableDoctorResponse,
 )
 from app.services import appointment_service
 
@@ -98,6 +99,16 @@ def get_appointment_stats(
 ):
     """Get appointment statistics for the current user"""
     return appointment_service.get_appointment_stats(db, current_user.id, current_user.role)
+
+
+@router.get("/available-doctors", response_model=list[AvailableDoctorResponse])
+def get_available_doctors(
+    scheduled_datetime: datetime,
+    duration_minutes: int = Query(30, ge=15, le=60),
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(require_role("PATIENT")),
+):
+    return appointment_service.available_doctors(db, scheduled_datetime, duration_minutes)
 
 
 @router.get("/{appointment_id}", response_model=AppointmentResponse)

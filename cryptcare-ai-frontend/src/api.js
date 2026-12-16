@@ -470,6 +470,12 @@ export const emergencyService = {
 
 // ── APPOINTMENTS ───────────────────────────────────────────────────────────
 export const appointmentService = {
+  async getAvailableDoctors(scheduled_datetime, duration_minutes) {
+    const response = await api.get('/appointments/available-doctors', {
+      params: { scheduled_datetime, duration_minutes },
+    });
+    return response.data;
+  },
   createAppointment: async (payload) => {
     const res = await api.post('/appointments', payload);
     return res.data;

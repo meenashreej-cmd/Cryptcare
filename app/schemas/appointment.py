@@ -78,6 +78,13 @@ class AppointmentResponse(BaseModel):
         from_attributes = True
 
 
+class AvailableDoctorResponse(BaseModel):
+    doctor_id: str
+    full_name: str
+    specialization: str | None
+    hospital_name: str | None
+
+
 class AppointmentListResponse(BaseModel):
     """Response containing list of appointments"""
     appointments: list[AppointmentResponse]
