@@ -1359,43 +1359,27 @@ const AIAssistantView = ({ currentUser }) => {
     { from: "ai", text: `Hello ${firstName}, I'm your AI Medical Assistant. I can explain medications, side effects, or general health guidance. How can I help today?` },
   ]);
   const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
   const endRef = useRef(null);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
   const send = async () => {
-    if (!input.trim()) return;
-    const userMessage = input;
-    setMessages(m => [...m, { from: "user", text: userMessage }]);
+    const message = input.trim();
+    if (!message || sending) return;
+
+    setSending(true);
     setInput("");
+    setMessages(previous => [...previous, { from: "user", text: message }, { from: "ai", text: "..." }]);
 
-    // Add loading indicator
-    setMessages(m => [...m, { from: "ai", text: "..." }]);
-
+    let reply;
     try {
-      const token = localStorage.getItem("access_token");
-      const res = await fetch("http://127.0.0.1:8000/api/v1/ai/chat", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`
-        },
-        body: JSON.stringify({ message: userMessage })
-      });
-      if (!res.ok) throw new Error("Failed to get AI response");
-      const data = await res.json();
-
-      // Replace loading indicator with actual response
-      setMessages(m => {
-        const newM = [...m];
-        newM[newM.length - 1] = { from: "ai", text: data.reply };
-        return newM;
-      });
+      const { data } = await api.post("/ai/chat", { message });
+      reply = data.reply;
     } catch (err) {
-      console.error(err);
-      setMessages(m => {
-        const newM = [...m];
-        newM[newM.length - 1] = { from: "ai", text: "Sorry, I am currently unable to process your request." };
-        return newM;
-      });
+      console.error("AI chat request failed", err.response?.status ?? err.code);
+      reply = "Sorry, I am currently unable to process your request.";
+    } finally {
+      setMessages(previous => [...previous.slice(0, -1), { from: "ai", text: reply }]);
+      setSending(false);
     }
   };
   return (
@@ -1416,7 +1400,7 @@ const AIAssistantView = ({ currentUser }) => {
         <div className="flex gap-2 mt-3">
           <input className="mv-input mv-focusable" placeholder="Ask about a medication, side effect, or symptom…" value={input}
             onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === "Enter" && send()} />
-          <button className="mv-btn mv-btn-primary" onClick={send}><Send size={14} /></button>
+          <button className="mv-btn mv-btn-primary" aria-label="Send message" disabled={sending || !input.trim()} onClick={send}><Send size={14} /></button>
         </div>
       </Card>
       <div className="mv-chip amber"><AlertTriangle size={11} /> AI guidance is informational only and does not replace professional medical advice.</div>
