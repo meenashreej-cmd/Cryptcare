@@ -195,16 +195,16 @@ export const vaultService = {
     const res = await api.get(`/vault/allergies?patient_id=${patientId}`);
     return res.data;
   },
-  addAllergy: async (payload) => {
-    const res = await api.post('/vault/allergies', payload);
+  addAllergy: async ({ patient_id, ...payload }) => {
+    const res = await api.post('/vault/allergies', payload, { params: { patient_id } });
     return res.data;
   },
   getVaccinations: async (patientId) => {
     const res = await api.get(`/vault/vaccinations?patient_id=${patientId}`);
     return res.data;
   },
-  addVaccination: async (payload) => {
-    const res = await api.post('/vault/vaccinations', payload);
+  addVaccination: async ({ patient_id, ...payload }) => {
+    const res = await api.post('/vault/vaccinations', payload, { params: { patient_id } });
     return res.data;
   },
   getDocuments: async (patientId) => {

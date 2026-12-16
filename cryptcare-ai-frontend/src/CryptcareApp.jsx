@@ -1075,7 +1075,7 @@ const AllergiesView = ({ currentUser }) => {
 
   const [showAdd, setShowAdd] = useState(false);
   const [allergen, setAllergen] = useState("");
-  const [severity, setSeverity] = useState("Mild");
+  const [severity, setSeverity] = useState("MILD");
   const [submitting, setSubmitting] = useState(false);
 
   const handleAdd = async (e) => {
@@ -1086,7 +1086,7 @@ const AllergiesView = ({ currentUser }) => {
       await mutate();
       setShowAdd(false);
       setAllergen("");
-      setSeverity("Mild");
+      setSeverity("MILD");
     } catch (err) {
       console.error(err);
       alert("Failed to add allergy");
@@ -1111,7 +1111,9 @@ const AllergiesView = ({ currentUser }) => {
             <div className="grid grid-cols-2 gap-3">
               <input className="mv-input" placeholder="Allergen (e.g. Penicillin)" value={allergen} onChange={e => setAllergen(e.target.value)} required />
               <select className="mv-input" value={severity} onChange={e => setSeverity(e.target.value)}>
-                <option>Mild</option><option>Moderate</option><option>Severe</option><option>Life-Threatening</option>
+                <option value="MILD">Mild</option>
+                <option value="MODERATE">Moderate</option>
+                <option value="SEVERE">Severe</option>
               </select>
             </div>
             <button type="submit" className="mv-btn mv-btn-primary w-full" disabled={submitting || !allergen}>
