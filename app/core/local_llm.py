@@ -15,6 +15,7 @@ explanation quality degrades, but a safety check can never silently pass
 """
 
 import json
+import logging
 import urllib.error
 import urllib.request
 from urllib.parse import quote
@@ -23,6 +24,7 @@ import threading
 from app.core.config import settings
 
 _llm_semaphore = threading.Semaphore(2)
+logger = logging.getLogger(__name__)
 
 
 def _call_ollama(prompt: str) -> str | None:
@@ -88,7 +90,7 @@ def _call_gemini(instructions: str, question: str) -> str | None:
         data=json.dumps({
             "systemInstruction": {"parts": [{"text": instructions}]},
             "contents": [{"role": "user", "parts": [{"text": question}]}],
-            "generationConfig": {"maxOutputTokens": 512},
+            "generationConfig": {"maxOutputTokens": 2048},
         }).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
@@ -97,17 +99,23 @@ def _call_gemini(instructions: str, question: str) -> str | None:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=settings.LOCAL_LLM_TIMEOUT_SECONDS) as response:
+        with urllib.request.urlopen(request, timeout=settings.GEMINI_TIMEOUT_SECONDS) as response:
             body = response.read(65537)
         if len(body) > 65536:
             return None
         payload = json.loads(body)
         candidates = payload["candidates"]
         if not candidates or candidates[0].get("finishReason") != "STOP":
+            logger.warning("Gemini returned no completed candidate")
             return None
         parts = candidates[0]["content"]["parts"]
         return " ".join(part["text"] for part in parts if "text" in part and not part.get("thought")).strip() or None
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except urllib.error.HTTPError as exc:
+        logger.warning("Gemini request returned HTTP %s", exc.code)
+        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        logger.warning("Gemini request failed: %s", type(reason).__name__)
         return None
 
 

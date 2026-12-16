@@ -89,6 +89,7 @@ class Settings(BaseSettings):
     LOCAL_LLM_ENABLED: bool = True
     GEMINI_API_KEY: SecretStr = SecretStr("")
     GEMINI_MODEL: str = "gemini-flash-latest"
+    GEMINI_TIMEOUT_SECONDS: float = 45.0
 
     # Email / SMTP
     SMTP_ENABLED: bool = False
