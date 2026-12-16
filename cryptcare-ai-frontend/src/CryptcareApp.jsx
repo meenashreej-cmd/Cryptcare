@@ -3705,9 +3705,13 @@ const AppointmentsView = ({ currentUser }) => {
     appointmentService.getAvailableDoctors(new Date(scheduledAt).toISOString(), duration)
       .then(doctors => { if (active) setAvailableDoctors(doctors); })
       .catch(error => {
-        if (active) setAvailabilityError(error.response?.status === 422
-          ? "Choose a future date and time."
-          : "Could not load available doctors. Change the appointment time to try again.");
+        if (!active) return;
+        const { status, data } = error.response || {};
+        if ((status === 409 || status === 422) && typeof data?.detail === "string") {
+          setAvailabilityError(data.detail);
+        } else {
+          setAvailabilityError("Could not load available doctors. Change the appointment time to try again.");
+        }
       });
     return () => { active = false; };
   }, [showCreate, isPatient, scheduledAt, duration, availabilityRevision]);

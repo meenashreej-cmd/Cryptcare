@@ -57,6 +57,8 @@ def available_doctors(db: Session, scheduled_at: datetime, duration: int) -> lis
         User.status == UserStatusEnum.ACTIVE,
         DoctorProfile.verified.is_(True),
     ).order_by(User.full_name, User.user_id).all()
+    if not doctors:
+        raise HTTPException(status_code=409, detail="No verified doctors are set up for online booking yet.")
     busy = _busy_doctors(db, [doctor.user_id for doctor in doctors], start, duration)
     return [
         AvailableDoctorResponse(doctor_id=doctor.user_id, full_name=doctor.full_name,
