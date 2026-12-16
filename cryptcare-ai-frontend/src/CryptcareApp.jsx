@@ -215,6 +215,8 @@ function useApi(fetchFn, deps = []) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [revision, setRevision] = useState(0);
+  const mutate = () => setRevision(value => value + 1);
   useEffect(() => {
     let active = true;
     setLoading(true);
@@ -223,8 +225,8 @@ function useApi(fetchFn, deps = []) {
       .catch(e => { if (active) { setError(e); setLoading(false); } });
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
-  return { data, loading, error };
+  }, [...deps, revision]);
+  return { data, loading, error, mutate };
 }
 
 const Empty = ({ msg = "No records found." }) => (
@@ -1083,7 +1085,7 @@ const AllergiesView = ({ currentUser }) => {
     setSubmitting(true);
     try {
       await vaultService.addAllergy({ patient_id: currentUser.user_id, allergen, severity });
-      await mutate();
+      mutate();
       setShowAdd(false);
       setAllergen("");
       setSeverity("MILD");
@@ -1582,7 +1584,7 @@ const VaccinationsView = ({ currentUser }) => {
         date_administered: dateAdministered ? new Date(dateAdministered).toISOString() : null,
         next_due_date: nextDueDate ? new Date(nextDueDate).toISOString() : null
       });
-      await mutate();
+      mutate();
       setShowAdd(false);
       setVaccineName("");
       setDateAdministered("");
