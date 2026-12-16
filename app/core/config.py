@@ -1,6 +1,6 @@
 import base64
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -87,6 +87,8 @@ class Settings(BaseSettings):
     LOCAL_LLM_MODEL: str = "llama3.1"
     LOCAL_LLM_TIMEOUT_SECONDS: float = 30.0
     LOCAL_LLM_ENABLED: bool = True
+    GEMINI_API_KEY: SecretStr = SecretStr("")
+    GEMINI_MODEL: str = "gemini-flash-latest"
 
     # Email / SMTP
     SMTP_ENABLED: bool = False

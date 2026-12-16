@@ -1360,6 +1360,7 @@ const AIAssistantView = ({ currentUser }) => {
   ]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [allowHosted, setAllowHosted] = useState(false);
   const endRef = useRef(null);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
   const send = async () => {
@@ -1368,11 +1369,12 @@ const AIAssistantView = ({ currentUser }) => {
 
     setSending(true);
     setInput("");
+    setAllowHosted(false);
     setMessages(previous => [...previous, { from: "user", text: message }, { from: "ai", text: "..." }]);
 
     let reply;
     try {
-      const { data } = await api.post("/ai/chat", { message });
+      const { data } = await api.post("/ai/chat", { message, allow_hosted: allowHosted });
       reply = data.reply;
     } catch (err) {
       console.error("AI chat request failed", err.response?.status ?? err.code);
@@ -1397,6 +1399,10 @@ const AIAssistantView = ({ currentUser }) => {
           ))}
           <div ref={endRef} />
         </div>
+        <label className="flex items-center gap-2 mt-3 text-xs">
+          <input type="checkbox" checked={allowHosted} disabled={sending} onChange={e => setAllowHosted(e.target.checked)} />
+          Allow Google Gemini for this demo question. Use general questions only and leave out personal or patient details.
+        </label>
         <div className="flex gap-2 mt-3">
           <input className="mv-input mv-focusable" placeholder="Ask about a medication, side effect, or symptom…" value={input}
             onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === "Enter" && send()} />

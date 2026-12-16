@@ -37,6 +37,7 @@ router = APIRouter(prefix="/ai", tags=["ai"])
 
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
+    allow_hosted: bool = False
 
 
 class ChatResponse(BaseModel):
@@ -97,11 +98,11 @@ def chat_with_ai(
     try:
         # answer_patient_question() also runs check_prompt_safety + enforce_response_boundary
         # internally, but we pre-check here to avoid acquiring the semaphore for blocked prompts.
-        reply = answer_patient_question(payload.message)
+        reply = answer_patient_question(payload.message, allow_hosted=payload.allow_hosted)
         if not reply:
             reply = (
                 "I'm currently unable to connect to the AI model. "
-                "Please ensure the local AI service (Ollama) is running."
+                "The AI model may be unavailable or not yet configured."
             )
         else:
             # Belt-and-suspenders: enforce boundary again at this layer too

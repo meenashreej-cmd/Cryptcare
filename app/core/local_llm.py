@@ -6,8 +6,8 @@ Architectural boundary this module exists to enforce: the LLM only ever
 deterministically (interaction pairs, allergy conflicts, duplicates) — it
 never decides what counts as a conflict and it never sees a patient's full
 record, only the small structured findings dict. It also never leaves the
-local machine: this calls localhost Ollama, never a third-party API, so no
-PHI-adjacent text crosses the trust boundary. If Ollama isn't running (very
+local machine for clinical safety explanations. Patient chat can separately
+opt in to a configured hosted model for general questions. If Ollama isn't running (very
 likely true in CI/tests, and possibly in a developer's environment too),
 every function here fails closed to a deterministic templated string —
 explanation quality degrades, but a safety check can never silently pass
@@ -17,6 +17,7 @@ explanation quality degrades, but a safety check can never silently pass
 import json
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 import threading
 
 from app.core.config import settings
@@ -80,7 +81,37 @@ def explain_safety_findings(findings: dict) -> str | None:
     return _call_ollama(prompt)
 
 
-def answer_patient_question(question: str) -> str | None:
+def _call_gemini(instructions: str, question: str) -> str | None:
+    model = quote(settings.GEMINI_MODEL, safe="")
+    request = urllib.request.Request(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        data=json.dumps({
+            "systemInstruction": {"parts": [{"text": instructions}]},
+            "contents": [{"role": "user", "parts": [{"text": question}]}],
+            "generationConfig": {"maxOutputTokens": 512},
+        }).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": settings.GEMINI_API_KEY.get_secret_value(),
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=settings.LOCAL_LLM_TIMEOUT_SECONDS) as response:
+            body = response.read(65537)
+        if len(body) > 65536:
+            return None
+        payload = json.loads(body)
+        candidates = payload["candidates"]
+        if not candidates or candidates[0].get("finishReason") != "STOP":
+            return None
+        parts = candidates[0]["content"]["parts"]
+        return " ".join(part["text"] for part in parts if "text" in part and not part.get("thought")).strip() or None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def answer_patient_question(question: str, *, allow_hosted: bool = False) -> str | None:
     """
     Patient-facing medical assistant. Strongly sandboxed.
 
@@ -107,9 +138,9 @@ def answer_patient_question(question: str) -> str | None:
         )
 
     # Use the sanitized prompt (PHI redacted) — not the raw user input
-    sanitized_question = safety.sanitized_prompt or question
+    sanitized_question = safety.sanitized_prompt
 
-    prompt = (
+    instructions = (
         "You are CryptCare's AI Medical Assistant interacting directly with a patient. "
         "You help patients understand medications and general health concepts. "
         "CRITICAL RULES: "
@@ -119,11 +150,13 @@ def answer_patient_question(question: str) -> str | None:
         "4. Keep your answers concise, reassuring, and educational. "
         "5. Always recommend consulting their doctor for specific or urgent concerns. "
         "6. Never repeat back any personal information (names, dates, IDs) the patient mentioned. "
-        "If the patient asks anything that violates these rules, gently decline and tell them to ask their doctor.\n\n"
-        f"Patient Question: {sanitized_question}"
+        "If the patient asks anything that violates these rules, gently decline and tell them to ask their doctor."
     )
 
-    raw_response = _call_ollama(prompt)
+    if allow_hosted and settings.GEMINI_API_KEY.get_secret_value() and sanitized_question == question:
+        raw_response = _call_gemini(instructions, sanitized_question)
+    else:
+        raw_response = _call_ollama(f"{instructions}\n\nPatient Question: {sanitized_question}")
     if raw_response is None:
         return None
 
