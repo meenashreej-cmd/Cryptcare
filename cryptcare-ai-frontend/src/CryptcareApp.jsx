@@ -1633,12 +1633,100 @@ const VaccinationsView = ({ currentUser }) => {
 };
 
 const PatientClaimsView = ({ currentUser }) => {
-  const { data, loading } = useApi(() => insuranceService.getClaims(), [currentUser?.user_id]);
+  const { data, loading, mutate } = useApi(() => insuranceService.getClaims(), [currentUser?.user_id]);
+  const [showForm, setShowForm] = useState(false);
+  const [choices, setChoices] = useState(null);
+  const [loadingChoices, setLoadingChoices] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [claimError, setClaimError] = useState("");
+  const [insurerId, setInsurerId] = useState("");
+  const [resourceId, setResourceId] = useState("");
+  const [amount, setAmount] = useState("");
+  const openForm = async () => {
+    setShowForm(true);
+    setChoices(null);
+    setClaimError("");
+    setLoadingChoices(true);
+    try {
+      setChoices(await insuranceService.getClaimOptions());
+    } catch {
+      setClaimError("Could not load claim options. Close the form and try again.");
+    } finally {
+      setLoadingChoices(false);
+    }
+  };
+  const submitClaim = async (event) => {
+    event.preventDefault();
+    const record = choices?.resources.find(item => item.resource_id === resourceId);
+    if (saving || !record || !insurerId) return;
+    setSaving(true);
+    setClaimError("");
+    try {
+      await insuranceService.submitClaim({
+        insurer_id: insurerId,
+        resource_type: record.resource_type,
+        resource_id: record.resource_id,
+        amount: Number(amount),
+      });
+      setInsurerId("");
+      setResourceId("");
+      setAmount("");
+      setShowForm(false);
+      mutate();
+    } catch (error) {
+      const detail = error.response?.data?.detail;
+      setClaimError(typeof detail === "string" ? detail : "Could not submit the claim. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  };
   const claims = Array.isArray(data) ? data : [];
   const statusTone = s => s === "APPROVED" ? "green" : s === "REJECTED" ? "red" : "amber";
   return (
     <div className="space-y-4">
-      <SectionHeader icon={FileText} title="My Insurance Claims" desc="Claims submitted to your insurer" />
+      <SectionHeader icon={FileText} title="My Insurance Claims" desc="Claims submitted to your insurer"
+        action={!showForm && <button className="mv-btn mv-btn-primary" onClick={openForm}>New Claim</button>} />
+      {showForm && (
+        <Card>
+          <form className="space-y-4" onSubmit={submitClaim}>
+            {loadingChoices && <p role="status">Loading claim options…</p>}
+            {claimError && <p role="alert">{claimError}</p>}
+            {choices && (
+              <>
+                {!choices.insurers.length && <p>No verified insurers are available.</p>}
+                {!choices.resources.length && <p>You need a prescription or lab report to submit a claim.</p>}
+                <div className="grid gap-4 md:grid-cols-3">
+                  <label>Insurer
+                    <select className="mv-input" required value={insurerId} onChange={event => setInsurerId(event.target.value)}>
+                      <option value="">Choose an insurer</option>
+                      {choices.insurers.map(insurer => <option key={insurer.insurer_id} value={insurer.insurer_id}>{insurer.name}</option>)}
+                    </select>
+                  </label>
+                  <label>Record
+                    <select className="mv-input" required value={resourceId} onChange={event => setResourceId(event.target.value)}>
+                      <option value="">Choose a record</option>
+                      {choices.resources.map(record => (
+                        <option key={record.resource_id} value={record.resource_id}>
+                          {record.resource_type === "prescriptions" ? "Prescription" : "Lab report"} · {new Date(record.recorded_at).toLocaleDateString()} · {record.resource_id.slice(0, 8)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>Claim amount (₹)
+                    <input className="mv-input" type="number" min="0.01" step="0.01" required value={amount} onChange={event => setAmount(event.target.value)} />
+                  </label>
+                </div>
+              </>
+            )}
+            <div className="flex gap-2">
+              <button type="submit" className="mv-btn mv-btn-primary" disabled={saving || loadingChoices || !insurerId || !resourceId || !amount}>
+                {saving ? "Submitting…" : "Submit Claim"}
+              </button>
+              <button type="button" className="mv-btn" disabled={saving} onClick={() => setShowForm(false)}>Cancel</button>
+            </div>
+          </form>
+        </Card>
+      )}
       <Card>
         <table className="mv-table">
           <thead><tr><th>Claim ID</th><th>Resource</th><th>Amount</th><th>Status</th><th>Date</th></tr></thead>

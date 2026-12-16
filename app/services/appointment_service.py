@@ -15,7 +15,8 @@ from app.schemas.appointment import (
     AppointmentCreateRequest, 
     AppointmentUpdateRequest, 
     AppointmentResponse,
-    AppointmentStatsResponse
+    AppointmentStatsResponse,
+    utc_naive,
 )
 
 
@@ -133,9 +134,9 @@ def get_appointments_for_user(
     
     # Apply date range filter
     if from_date:
-        query = query.filter(Appointment.scheduled_datetime >= from_date)
+        query = query.filter(Appointment.scheduled_datetime >= utc_naive(from_date))
     if to_date:
-        query = query.filter(Appointment.scheduled_datetime <= to_date)
+        query = query.filter(Appointment.scheduled_datetime <= utc_naive(to_date))
     
     # Order by scheduled datetime (most recent first)
     query = query.order_by(desc(Appointment.scheduled_datetime))
@@ -176,7 +177,7 @@ def update_appointment(
     
     # Update fields that are provided
     if request.scheduled_datetime is not None:
-        appointment.scheduled_datetime = request.scheduled_datetime
+        appointment.scheduled_datetime = utc_naive(request.scheduled_datetime)
     if request.duration_minutes is not None:
         appointment.duration_minutes = request.duration_minutes
     if request.appointment_type is not None:
@@ -300,7 +301,7 @@ def to_appointment_response(appointment: Appointment) -> AppointmentResponse:
         doctor_id=appointment.doctor_id,
         patient_name=appointment.patient.full_name if appointment.patient else "Unknown",
         doctor_name=appointment.doctor.full_name if appointment.doctor else "Unknown",
-        scheduled_datetime=appointment.scheduled_datetime,
+        scheduled_datetime=appointment.scheduled_datetime.replace(tzinfo=timezone.utc),
         duration_minutes=appointment.duration_minutes,
         appointment_type=appointment.appointment_type,
         status=appointment.status,

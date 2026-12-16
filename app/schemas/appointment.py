@@ -2,12 +2,18 @@
 Appointment schemas for API requests and responses.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator
 
 from app.models.appointment import AppointmentStatusEnum, AppointmentTypeEnum
+
+
+def utc_naive(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 class AppointmentCreateRequest(BaseModel):
@@ -26,7 +32,8 @@ class AppointmentCreateRequest(BaseModel):
     @field_validator("scheduled_datetime")
     @classmethod
     def validate_future_datetime(cls, v: datetime) -> datetime:
-        if v <= datetime.now():
+        v = utc_naive(v)
+        if v <= datetime.now(timezone.utc).replace(tzinfo=None):
             raise ValueError("Appointment must be scheduled for a future date and time")
         return v
 

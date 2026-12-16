@@ -1,7 +1,24 @@
 from datetime import datetime
+from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.models.insurance import ClaimStatusEnum
+
+
+class ClaimInsurerOption(BaseModel):
+    insurer_id: str
+    name: str
+
+
+class ClaimResourceOption(BaseModel):
+    resource_id: str
+    resource_type: Literal["prescriptions", "lab_reports"]
+    recorded_at: datetime
+
+
+class ClaimOptionsResponse(BaseModel):
+    insurers: list[ClaimInsurerOption]
+    resources: list[ClaimResourceOption]
 
 
 class ClaimCreateRequest(BaseModel):

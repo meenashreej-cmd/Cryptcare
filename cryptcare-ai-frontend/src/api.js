@@ -327,6 +327,10 @@ export const pharmacyService = {
 
 // ── INSURANCE ──────────────────────────────────────────────────────────────
 export const insuranceService = {
+  getClaimOptions: async () => {
+    const res = await api.get("/insurance/claim-options");
+    return res.data;
+  },
   submitClaim: async (payload) => {
     const res = await api.post('/insurance/claims', payload);
     return res.data;

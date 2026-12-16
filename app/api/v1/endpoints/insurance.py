@@ -3,10 +3,18 @@ from sqlalchemy.orm import Session
 
 from app.core.rbac import CurrentUser, require_role
 from app.db.session import get_db
-from app.schemas.insurance import ClaimCreateRequest, ClaimResponse, ClaimStatusUpdateRequest
+from app.schemas.insurance import ClaimCreateRequest, ClaimOptionsResponse, ClaimResponse, ClaimStatusUpdateRequest
 from app.services import insurance_service
 
 router = APIRouter(prefix="/insurance", tags=["Phase 12 — Insurance Provider Claims"])
+
+
+@router.get("/claim-options", response_model=ClaimOptionsResponse)
+def get_claim_options(
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(require_role("PATIENT")),
+):
+    return insurance_service.claim_options(db, current_user)
 
 
 @router.post("/claims", response_model=ClaimResponse, status_code=201)
